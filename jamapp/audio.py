@@ -82,8 +82,29 @@ def _sd():
     return sd
 
 
+def list_inputs():
+    """Dispositivos de entrada (interfaz de audio, micrófono). En Windows solo WASAPI."""
+    return _list_devices("max_input_channels", 1, 0, "default_input_device")
+
+
 def list_outputs():
     """Dispositivos de salida. En Windows solo los de WASAPI."""
+    return _list_devices("max_output_channels", 2, 1, "default_output_device")
+
+
+def wasapi_settings(device):
+    """Deja que WASAPI convierta la frecuencia si el dispositivo no está a la pedida."""
+    sd = _sd()
+    info = sd.query_devices(device)
+    if "WASAPI" in sd.query_hostapis(info["hostapi"])["name"]:
+        try:
+            return sd.WasapiSettings(auto_convert=True)
+        except TypeError:
+            pass
+    return None
+
+
+def _list_devices(chan_key, min_chans, default_idx, api_default_key):
     try:
         sd = _sd()
         devs, apis = sd.query_devices(), sd.query_hostapis()
@@ -91,19 +112,19 @@ def list_outputs():
         return [], f"Sin backend de audio: {e}"
     wasapi = [i for i, a in enumerate(apis) if "WASAPI" in a["name"]]
     try:
-        default = sd.default.device[1]
+        default = sd.default.device[default_idx]
     except Exception:
         default = -1
     out = []
     for i, d in enumerate(devs):
-        if d["max_output_channels"] < 2:
+        if d[chan_key] < min_chans:
             continue
         if sys.platform == "win32" and wasapi and d["hostapi"] not in wasapi:
             continue
         api = apis[d["hostapi"]]
         out.append({"id": i, "name": d["name"], "api": api["name"],
-                    "default": i == default or api.get("default_output_device") == i,
-                    "samplerate": d["default_samplerate"]})
+                    "default": i == default or api.get(api_default_key) == i,
+                    "samplerate": d["default_samplerate"], "channels": d[chan_key]})
     return out, None
 
 
@@ -115,16 +136,11 @@ class AudioOutput:
         sd = _sd()
         self.ring, self.get_target, self.get_volume = ring, get_target, get_volume
         self.status_underflows = 0
-        extra = None
         if device is None:
             device = sd.default.device[1]
         info = sd.query_devices(device)
         self.device, self.name = device, info["name"]
-        if "WASAPI" in sd.query_hostapis(info["hostapi"])["name"]:
-            try:
-                extra = sd.WasapiSettings(auto_convert=True)   # el dispositivo puede no estar a 48 kHz
-            except TypeError:
-                extra = None
+        extra = wasapi_settings(device)                  # el dispositivo puede no estar a 48 kHz
         self.stream = sd.OutputStream(samplerate=config.SR, channels=2, dtype="float32", device=device,
                                       latency="low", callback=self._cb, extra_settings=extra)
         self.latency = float(self.stream.latency)

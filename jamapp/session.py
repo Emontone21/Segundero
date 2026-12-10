@@ -7,7 +7,7 @@ import numpy as np
 
 from . import audio, config
 from .engine import DEFAULT_CONTROLS
-from .inputs import MidiInput, NoteState, Recorder, StyleMixer
+from .inputs import LiveInput, MidiInput, NoteState, Recorder, StyleMixer
 
 LIMITS = {"temperature": (0.0, 2.0), "top_k": (1, 1024), "cfg_style": (0.0, 5.0), "cfg_notes": (0.0, 5.0),
           "cfg_drums": (0.0, 5.0), "unmask": (0, 127), "seed": (0, 2**31 - 1), "volume": (0.0, 2.0),
@@ -41,6 +41,7 @@ class JamSession:
         self.notes = NoteState()
         self.midi = MidiInput(self.notes)
         self.styles = StyleMixer(engine.style_model)
+        self.live = LiveInput(self.styles)
         self.recorder = Recorder()
         self.ring = audio.RingBuffer()
         self.stats = FrameStats()
@@ -131,6 +132,7 @@ class JamSession:
     def close(self):
         self.stop()
         self.midi.close()
+        self.live.close()
         self.styles.close()
 
     # ---- hilo de generación ----------------------------------------------
@@ -195,4 +197,5 @@ class JamSession:
             "output": None if out is None else {"name": out.name, "simulated": out.simulated},
             "error": self.error or self.output_error,
             "midi": {"name": self.midi.name, "error": self.midi.error},
+            "input": self.live.info(),
         }

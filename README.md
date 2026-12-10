@@ -13,7 +13,7 @@ como dependencia sin modificar, con los pesos de
 > los pesos del modelo**. Está probado: toda la cadena de la app con un motor de demostración
 > (audio simulado, notas, estilos, medidores, grabación, interfaz) y las llamadas al port real
 > con pesos al azar en CPU. **No está probado todavía**: el modelo real en una GPU, la salida
-> WASAPI, un teclado MIDI físico y los `.bat`. Los tiempos que figuran abajo son los medidos
+> WASAPI, la entrada de audio en vivo con una interfaz real, un teclado MIDI físico y los `.bat`. Los tiempos que figuran abajo son los medidos
 > por terceros en una RTX 4070; los de tu equipo los da `benchmark.bat`.
 
 ## Requisitos
@@ -55,6 +55,14 @@ Opciones de `run.bat`: `--model base` (9,2 GB, bajalo antes con
 - **Estilos**: hasta 6, cada uno con su peso. Se mezclan en vivo con los sliders o arrastrando
   el cursor de la **superficie** (como Collider). El botón **♪ Clip** usa un archivo de audio
   (wav, flac, ogg, mp3) como referencia de estilo en lugar de texto.
+- **Entrada de audio en vivo** (batería electrónica, instrumento o micrófono por una interfaz
+  como una Focusrite Scarlett): elegila en "Entrada de audio en vivo". Aparece un estilo
+  "🎙 Entrada en vivo" con su peso; la app analiza los últimos 10 s de lo que tocás cada 4 s y
+  va llevando la música hacia ese carácter. Mezclalo con estilos de texto para decir qué banda
+  querés alrededor (por ejemplo "funk bass and electric piano") y activá **Sin batería** para
+  que el modelo no agregue la suya. **Límite del modelo:** MRT2 no escucha el audio cuadro a
+  cuadro, así que **no sigue tu tempo ni tus golpes**; solo toma el estilo. El acompañamiento
+  sincronizado es lo que hace Magenta RealTime 3, que no tiene port para Windows en este proyecto.
 - **Parámetros**: temperatura, top-k, fuerza del estilo, de las notas y de la batería, ancho
   libre alrededor de tus notas, sin batería, marcar ataques, "solo mis notas", semilla.
 - **Medidores**: ms por cuadro (promedio, p95, máximo, contra el límite de 40 ms), latencia
@@ -66,7 +74,7 @@ Opciones de `run.bat`: `--model base` (9,2 GB, bajalo antes con
 ```
 teclado MIDI ──(python-rtmidi)──┐
 piano en el navegador ─(WebSocket)─┤→ estado de notas ─┐
-estilos (texto/clip) → hilo MusicCoCa → 12 tokens ───┤
+estilos (texto/clip/entrada en vivo) → MusicCoCa → 12 tokens ─┤
                                                       ▼
                                hilo de generación (1 cuadro = 40 ms)
                                step_f + decode_stream  [torch.compile, no_grad]

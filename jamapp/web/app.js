@@ -55,6 +55,12 @@ function onMeters(m) {
   $("style-status").textContent = m.style.status === "calculando" ? "calculando…" : (m.style.error || "");
   $("output-note").textContent = m.output && m.output.simulated ? "Salida simulada: no hay placa de audio disponible." : "";
   $("midi-note").textContent = m.midi.error || "";
+  const inp = m.input;
+  $("in-level-box").hidden = inp.name == null;
+  $("in-level").style.width = Math.min(100, Math.sqrt(inp.level) * 100) + "%";
+  $("in-level").style.background = inp.level > 0.98 ? "var(--bad)" : "var(--ok)";
+  $("input-note").textContent = inp.error || (inp.name == null ? "" :
+    `${inp.status}${inp.age != null ? ` · estilo actualizado hace ${inp.age.toFixed(0)} s` : ""}`);
 
   remote = new Set(m.notes);
   paintKeys();
@@ -79,6 +85,11 @@ $("panic").onclick = () => { mine.clear(); send({ type: "panic" }); };
 const deviceId = () => ($("output").value === "" ? null : Number($("output").value));
 $("output").onchange = () => send({ type: "output", device: deviceId() });
 $("midi").onchange = () => send({ type: "midi", name: $("midi").value });
+$("input").onchange = () => {
+  const on = $("input").value !== "";
+  send({ type: "input", device: on ? Number($("input").value) : null });
+  syncLiveSlot(on);
+};
 $("refresh").onclick = loadState;
 
 // ---------- sliders ----------
@@ -125,12 +136,19 @@ function newSlot(text = "", weight = 1) {
   let n = 0; while (slots.some((s) => s.id === "s" + n)) n++;
   return { id: "s" + n, text, weight, audio: false, clip: "", ...defaultPos(n) };
 }
+const slotColor = (s) => (s.live ? "#ffffff" : COLORS[Number(s.id.slice(1)) % COLORS.length]);
+function syncLiveSlot(on) {
+  const has = slots.some((s) => s.live);
+  if (on && !has) slots.unshift({ id: "live", text: "", weight: 1, audio: false, live: true, clip: "", x: 0.14, y: 0.5 });
+  if (!on && has) slots = slots.filter((s) => !s.live);
+  if (on !== has) { renderSlots(); sendStyles(); }
+}
 function saveSlots() { localStorage.setItem("mrt2jam.slots", JSON.stringify({ slots, cursor })); }
 let styleTimer = null;
 function sendStyles(delay = 0) {
   clearTimeout(styleTimer);
   styleTimer = setTimeout(() => {
-    send({ type: "styles", slots: slots.map(({ id, text, weight, audio }) => ({ id, text, weight, audio })) });
+    send({ type: "styles", slots: slots.map(({ id, text, weight, audio, live }) => ({ id, text, weight, audio, live: !!live })) });
     saveSlots();
   }, delay);
 }
@@ -138,25 +156,26 @@ function renderSlots() {
   const host = $("slots"); host.innerHTML = "";
   slots.forEach((s, i) => {
     const row = document.createElement("div"); row.className = "slot";
-    const color = COLORS[Number(s.id.slice(1)) % COLORS.length];
+    const color = slotColor(s);
     row.innerHTML = `<span class="dot" style="background:${color}"></span>` +
-      (s.audio ? `<span class="clip" title="${esc(s.clip)}">♪ ${esc(s.clip)}</span>`
+      (s.live ? `<span class="clip" title="Sigue el estilo de lo que entra por la interfaz de audio">🎙 Entrada en vivo</span>` : s.audio ? `<span class="clip" title="${esc(s.clip)}">♪ ${esc(s.clip)}</span>`
                : `<input type="text" placeholder="Describí un estilo (en inglés funciona mejor)" aria-label="Estilo ${i + 1}">`) +
       `<input type="range" min="0" max="2" step="0.01" aria-label="Peso del estilo ${i + 1}"><span class="w"></span>` +
-      `<button class="aud" title="${s.audio ? "Volver a texto" : "Usar un clip de audio como referencia"}">${s.audio ? "Texto" : "♪ Clip"}</button>` +
+      (s.live ? `<span></span>` : `<button class="aud" title="${s.audio ? "Volver a texto" : "Usar un clip de audio como referencia"}">${s.audio ? "Texto" : "♪ Clip"}</button>`) +
       `<button class="del" title="Quitar" aria-label="Quitar estilo ${i + 1}">✕</button>`;
     const txt = row.querySelector("input[type=text]"), rng = row.querySelector("input[type=range]"), w = row.querySelector(".w");
     if (txt) { txt.value = s.text; txt.oninput = () => { s.text = txt.value; sendStyles(500); drawSurface(); }; }
     rng.value = s.weight; w.textContent = s.weight.toFixed(2);
     rng.oninput = () => { s.weight = Number(rng.value); w.textContent = s.weight.toFixed(2); sendStyles(); drawSurface(); };
-    row.querySelector(".aud").onclick = () => (s.audio ? clearClip(s) : pickClip(s));
+    if (!s.live) row.querySelector(".aud").onclick = () => (s.audio ? clearClip(s) : pickClip(s));
     row.querySelector(".del").onclick = () => {
+      if (s.live) { $("input").value = ""; $("input").onchange(); return; }
       if (s.audio) fetch(`/api/style-audio/${s.id}`, { method: "DELETE" });
       slots = slots.filter((x) => x !== s); renderSlots(); sendStyles();
     };
     host.appendChild(row);
   });
-  $("add-slot").disabled = slots.length >= MAX_SLOTS;
+  $("add-slot").disabled = textSlots() >= MAX_SLOTS;
   drawSurface();
 }
 function pickClip(s) {
@@ -175,30 +194,31 @@ function clearClip(s) {
   fetch(`/api/style-audio/${s.id}`, { method: "DELETE" });
   s.audio = false; s.clip = ""; renderSlots(); sendStyles();
 }
-$("add-slot").onclick = () => { if (slots.length < MAX_SLOTS) { slots.push(newSlot()); renderSlots(); } };
+$("add-slot").onclick = () => { if (textSlots() < MAX_SLOTS) { slots.push(newSlot()); renderSlots(); } };
 $("presets").onchange = () => {
   const v = $("presets").value; if (!v) return;
   const empty = slots.find((s) => !s.audio && !s.text.trim());
-  if (empty) empty.text = v; else if (slots.length < MAX_SLOTS) slots.push(newSlot(v)); else slots[slots.length - 1].text = v;
+  if (empty) empty.text = v; else if (textSlots() < MAX_SLOTS) slots.push(newSlot(v)); else slots[slots.length - 1].text = v;
   $("presets").value = ""; renderSlots(); sendStyles();
 };
 
 // ---------- superficie 2D (como Collider) ----------
 const cv = $("surface"), cx = cv.getContext("2d");
 let drag = null;
-const usable = (s) => (s.audio ? true : s.text.trim() !== "");
+const textSlots = () => slots.filter((s) => !s.live).length;
+const usable = (s) => (s.live || s.audio ? true : s.text.trim() !== "");
 function drawSurface() {
   const W = cv.width, H = cv.height;
   cx.clearRect(0, 0, W, H);
   cx.font = "13px Segoe UI, sans-serif"; cx.textAlign = "center";
   const pts = slots.filter(usable);
   for (const s of pts) {
-    const x = s.x * W, y = s.y * H, color = COLORS[Number(s.id.slice(1)) % COLORS.length];
+    const x = s.x * W, y = s.y * H, color = slotColor(s);
     cx.globalAlpha = 0.18; cx.fillStyle = color;
     cx.beginPath(); cx.arc(x, y, 10 + 34 * Math.min(1, s.weight), 0, 7); cx.fill();
     cx.globalAlpha = 1; cx.beginPath(); cx.arc(x, y, 8, 0, 7); cx.fill();
     cx.fillStyle = "#e8e6e1";
-    const label = s.audio ? "♪ " + s.clip : s.text;
+    const label = s.live ? "🎙 Entrada en vivo" : s.audio ? "♪ " + s.clip : s.text;
     cx.fillText(label.length > 26 ? label.slice(0, 25) + "…" : label, Math.max(70, Math.min(W - 70, x)), y < 30 ? y + 26 : y - 14);
   }
   cx.strokeStyle = "#fff"; cx.lineWidth = 2;
@@ -315,6 +335,12 @@ async function loadState() {
   if (!state.midi && state.midi_ports.length === 1) { midi.value = state.midi_ports[0]; midi.onchange(); }
   if (state.midi_error) $("midi-note").textContent = state.midi_error;
 
+  const input = $("input");
+  input.innerHTML = '<option value="">Ninguna</option>';
+  for (const d of state.inputs) input.add(new Option(`${d.name} (${d.channels} canales)`, d.id));
+  input.value = state.input != null ? state.input : "";
+  syncLiveSlot(state.input != null);
+
   const c = state.controls;
   for (const [k] of SLIDERS.concat(AUDIO_SLIDERS)) setSlider(k, c[k]);
   $("solo").checked = c.unmask >= 127; $("s-unmask").disabled = $("solo").checked;
@@ -326,7 +352,7 @@ function init() {
   buildSliders($("sliders"), SLIDERS);
   try {
     const saved = JSON.parse(localStorage.getItem("mrt2jam.slots"));
-    slots = saved.slots.map((s) => ({ ...s, audio: false, clip: "" }));   // los clips no sobreviven al reinicio
+    slots = saved.slots.filter((s) => !s.live).map((s) => ({ ...s, audio: false, clip: "" }));   // los clips no sobreviven al reinicio
     cursor = saved.cursor;
   } catch { slots = []; }
   if (!slots.length) slots = [newSlot("warm jazz piano trio", 1)], slots.push(newSlot("ambient synth pads", 0));

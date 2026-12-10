@@ -163,3 +163,31 @@ def test_real_engine_against_vendor_port_cpu():
     eng.step(c, set(), None)                         # estilo enmascarado
     assert eng.dstate["self"][0][0].shape[1] == 4
     patches.warm_up(mrt, full=False, log=lambda *_: None)
+
+
+def test_live_input_follows_audio_and_ignores_silence():
+    import torch
+    from jamapp.inputs import LiveInput
+
+    class FakeSM:
+        seen = []
+        def embed_audio(self, x, sr):
+            FakeSM.seen.append((len(x), sr))
+            return torch.full((4,), 7.0)
+        def tokenize(self, e):
+            return np.array([int(round(float(e[0])))])
+    m = StyleMixer(FakeSM())
+    m.set_slots([{"id": "live", "live": True, "weight": 1}])
+    live = LiveInput(m, interval=60)
+    live._start(48000)
+    live.feed(np.zeros((48000 * 3, 2), np.float32))
+    assert live.tick() is False and m.tokens is None          # silencio: no cambia el estilo
+    t = np.arange(48000 * 12) / 48000
+    live.feed((0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32))
+    assert live.level > 0.25 and len(live.window()) == 480000  # se queda con los últimos 10 s
+    assert live.tick() is True and FakeSM.seen[-1] == (480000, 48000)
+    time.sleep(0.3)
+    assert m.tokens == [7] and live.info()["age"] is not None
+    live.close(); time.sleep(0.3)
+    assert m.tokens is None
+    m.close()

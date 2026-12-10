@@ -3,6 +3,7 @@ import datetime
 import io
 import queue
 import threading
+import time
 
 import numpy as np
 
@@ -146,6 +147,7 @@ class StyleMixer:
         self.error = None
         self.slots = []
         self._txt, self._aud = {}, {}      # cachés: texto -> emb, id de slot -> (nombre, emb)
+        self._live = None                  # embedding de la entrada de audio en vivo
         self._cv = threading.Condition()
         self._dirty = False
         self._stop = False
@@ -154,10 +156,10 @@ class StyleMixer:
 
     def set_slots(self, slots):
         clean = []
-        for s in slots[:6]:
+        for s in slots[:7]:            # 6 estilos + la entrada en vivo
             clean.append({"id": str(s.get("id", len(clean))), "text": str(s.get("text", ""))[:300],
                           "weight": max(0.0, min(2.0, float(s.get("weight", 0)))),
-                          "audio": bool(s.get("audio", False))})
+                          "audio": bool(s.get("audio", False)), "live": bool(s.get("live", False))})
         with self._cv:
             self.slots, self._dirty = clean, True
             self._cv.notify()
@@ -168,6 +170,16 @@ class StyleMixer:
         emb = self.sm.embed_audio(samples, sr).float()
         with self._cv:
             self._aud[str(slot_id)] = (name, emb)
+            self._dirty = True
+            self._cv.notify()
+
+    def set_live(self, emb, smooth=0.5):
+        """Embedding de lo que entra por la interfaz de audio; se suaviza entre actualizaciones."""
+        with self._cv:
+            if emb is None:
+                self._live = None
+            else:
+                self._live = emb if self._live is None else smooth * self._live + (1 - smooth) * emb
             self._dirty = True
             self._cv.notify()
 
@@ -202,7 +214,9 @@ class StyleMixer:
                 for s in slots:
                     if not self._usable(s):
                         continue
-                    if s["audio"]:
+                    if s["live"]:
+                        e = self._live
+                    elif s["audio"]:
                         e = self._aud[s["id"]][1]
                     else:
                         t = s["text"].strip()
@@ -219,7 +233,128 @@ class StyleMixer:
     def _usable(self, s):
         if s["weight"] <= 0:
             return False
+        if s["live"]:
+            return self._live is not None
         return (s["id"] in self._aud) if s["audio"] else bool(s["text"].strip())
+
+
+class LiveInput:
+    """Entrada de audio en vivo (p. ej. una batería electrónica por una Focusrite Scarlett).
+
+    Guarda los últimos 10 s de lo que entra y, cada `interval` segundos, calcula su
+    embedding de MusicCoCa y lo publica como el estilo "en vivo" del mezclador. El modelo
+    (MRT2) NO escucha el audio cuadro a cuadro: toma su carácter como referencia de estilo,
+    no se sincroniza con el tempo ni con los golpes.
+    """
+    WINDOW = 10.0          # segundos que se analizan
+    MIN_SECONDS = 2.0
+    SILENCE_RMS = 0.003    # ~ -50 dBFS: por debajo no se actualiza el estilo
+
+    def __init__(self, styles, interval=4.0):
+        self.styles, self.interval = styles, interval
+        self.stream = None
+        self.device = self.name = self.error = None
+        self.sr = 48000
+        self.level = 0.0
+        self.status = "apagada"
+        self.updated = None            # time.time() de la última actualización del estilo
+        self._lock = threading.Lock()
+        self._buf = np.zeros(1, np.float32)
+        self._n = 0
+        self._stop = threading.Event()
+        self._thread = None
+
+    def open(self, device):
+        from . import audio
+        self.close()
+        if device is None:
+            return
+        try:
+            sd = audio._sd()
+            info = sd.query_devices(device)
+            sr = int(info["default_samplerate"])
+            self._start(sr, device, info["name"])
+            self.stream = sd.InputStream(samplerate=sr, channels=min(2, info["max_input_channels"]),
+                                         dtype="float32", device=device, callback=self._cb,
+                                         extra_settings=audio.wasapi_settings(device))
+            self.stream.start()
+        except Exception as e:
+            self.close()
+            self.error = f"No pude abrir la entrada de audio: {type(e).__name__}: {e}"
+            raise RuntimeError(self.error)
+
+    def _start(self, sr, device=None, name="entrada"):
+        self.sr, self.device, self.name, self.error = sr, device, name, None
+        self._buf, self._n = np.zeros(int(sr * self.WINDOW), np.float32), 0
+        self.status = "esperando audio"
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+        self._thread.start()
+
+    def _cb(self, indata, frames, t, status):
+        self.feed(indata)
+
+    def feed(self, block):
+        """block [n] o [n,canales] float32. Lo llama el callback de audio."""
+        x = np.asarray(block, np.float32)
+        if x.ndim == 2:
+            x = x.mean(axis=1)
+        self.level = max(float(np.abs(x).max(initial=0.0)), self.level * 0.8)
+        x = x[-len(self._buf):]
+        with self._lock:
+            i = self._n % len(self._buf)
+            k = min(len(x), len(self._buf) - i)
+            self._buf[i:i + k] = x[:k]
+            self._buf[:len(x) - k] = x[k:]
+            self._n += len(x)
+
+    def window(self):
+        """Últimos segundos grabados, en orden."""
+        with self._lock:
+            n, L = self._n, len(self._buf)
+            if n < L:
+                return self._buf[:n].copy()
+            i = n % L
+            return np.concatenate([self._buf[i:], self._buf[:i]])
+
+    def tick(self):
+        """Analiza la ventana actual y actualiza el estilo en vivo. Devuelve True si lo hizo."""
+        x = self.window()
+        if len(x) < self.sr * self.MIN_SECONDS:
+            return False
+        recent = x[-int(self.sr * self.interval):]
+        if float(np.sqrt(np.mean(recent ** 2))) < self.SILENCE_RMS:
+            self.status = "silencio (se mantiene el último estilo)" if self.updated else "esperando audio"
+            return False
+        if self.styles.sm is None:
+            self.status = "escuchando (el modo demo no analiza estilos)"
+            return False
+        self.styles.set_live(self.styles.sm.embed_audio(x, self.sr).float())
+        self.updated = time.time()
+        self.status = "siguiendo lo que tocás"
+        return True
+
+    def _run(self, stop):
+        while not stop.wait(self.interval):
+            try:
+                self.tick()
+            except Exception as e:
+                self.status, self.error = "error", f"{type(e).__name__}: {e}"
+
+    def close(self):
+        self._stop.set()
+        if self.stream is not None:
+            try:
+                self.stream.stop(); self.stream.close()
+            except Exception:
+                pass
+        self.stream = self.device = self.name = self.updated = None
+        self.level, self.status = 0.0, "apagada"
+        self.styles.set_live(None)
+
+    def info(self):
+        return {"name": self.name, "device": self.device, "level": round(self.level, 3), "status": self.status,
+                "error": self.error, "age": None if self.updated is None else round(time.time() - self.updated, 1)}
 
 
 class Recorder:

@@ -57,6 +57,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 
 .field { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
 .field select, .field .inline { margin-top: 4px; width: 100%; } .field .inline select, .field .inline input { flex: 1; min-width: 0; }
+.level { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin: -2px 0 6px; }
+.level i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .1s; }
 .slider { display: grid; grid-template-columns: 150px 1fr 52px; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 13px; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .checks label { font-size: 13px; display: flex; gap: 6px; align-items: center; }

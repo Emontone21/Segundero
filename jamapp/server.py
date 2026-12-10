@@ -28,9 +28,11 @@ def create_app(session):
     async def state():
         outs, out_err = await asyncio.to_thread(audio.list_outputs)
         ports, midi_err = await asyncio.to_thread(MidiInput.list_ports)
+        ins, _ = await asyncio.to_thread(audio.list_inputs)
         return {"engine": session.engine.info(), "controls": session.controls,
                 "outputs": outs, "outputs_error": out_err, "device": session.device,
                 "midi_ports": ports, "midi_error": midi_err, "midi": session.midi.name,
+                "inputs": ins, "input": session.live.device,
                 "styles": session.styles.slots, "presets": PRESETS, "playing": session.playing}
 
     @app.post("/api/style-audio/{slot_id}")
@@ -74,6 +76,8 @@ def create_app(session):
             session.set_output(msg.get("device"))
         elif t == "midi":
             session.midi.open(msg.get("name"))
+        elif t == "input":
+            session.live.open(msg.get("device"))
         elif t == "record":
             session.recorder.start() if msg.get("on") else session.recorder.stop()
         elif t == "reset":
