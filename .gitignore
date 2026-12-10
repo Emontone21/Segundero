@@ -1,0 +1,7 @@
+vendor/
+.venv/
+magenta-home/
+recordings/
+benchmarks/
+__pycache__/
+.pytest_cache/

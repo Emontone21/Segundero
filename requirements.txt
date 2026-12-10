@@ -1,0 +1,13 @@
+# Dependencias de la app. PyTorch se instala aparte (ver install.bat):
+#   pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+numpy
+safetensors
+sentencepiece
+resampy
+soundfile
+huggingface_hub
+sounddevice
+mido
+python-rtmidi
+fastapi
+uvicorn[standard]

@@ -1,0 +1,165 @@
+"""Pruebas sin GPU: usan el motor demo y, si está el Space clonado, el Depthformer real
+con pesos al azar en CPU para validar las llamadas al port."""
+import time
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from jamapp import audio, config
+from jamapp.engine import DEFAULT_CONTROLS, DemoEngine, build_note_vector
+from jamapp.inputs import NoteState, StyleMixer
+from jamapp.session import JamSession
+
+
+def test_note_vector():
+    v = build_note_vector({60}, set(), 0, False)
+    assert v[60] == 3 and v[61] == -1
+    v = build_note_vector({60}, {60}, 2, True)
+    assert v[60] == 2 and v[58] == 0 and v[62] == 0 and v[63] == -1
+    assert build_note_vector({60}, set(), 0, True)[60] == 1
+    assert set(build_note_vector(set(), set(), 127, False)) == {0}
+
+
+def test_short_note_is_latched():
+    n = NoteState()
+    n.on(60); n.off(60)
+    assert n.take() == {60} and n.take() == set()
+    n.on(62, "midi"); n.set_pedal(True); n.off(62, "midi")
+    assert n.take() == {62}
+    n.set_pedal(False)
+    assert n.take() == set()
+
+
+def test_ring_buffer_underrun_and_latency():
+    r = audio.RingBuffer(1.0)
+    assert not r.read(480, 960).any() and r.underruns == 0          # juntando colchón: no es corte
+    r.write(np.ones((1920, 2), np.float32), [(1920, time.perf_counter())])
+    assert r.read(480, 960).all()
+    r.read(1440, 960)
+    assert r.latency_ms is not None and r.latency_ms < 100
+    r.read(480, 960)
+    assert r.underruns == 1
+    big = np.arange(48000 * 2, dtype=np.float32).reshape(-1, 2)     # da la vuelta al buffer
+    r.write(big[:30000]); r.read(30000, 0); r.write(big[30000:])
+    assert np.array_equal(r.read(18000, 0), big[30000:])
+
+
+def test_session_demo_runs_without_dropouts(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "RECORDINGS_DIR", tmp_path)
+    s = JamSession(DemoEngine(), output_factory=audio.NullOutput)
+    s.play(); time.sleep(0.5)
+    s.recorder.start(); s.notes.on(60); time.sleep(1.5)
+    m = s.meters()
+    s.stop()
+    assert m["underruns"] == 0 and m["frames"] > 30
+    assert 15 < m["frame"]["avg"] < 40
+    assert 40 < m["latency_ms"] < 200, m["latency_ms"]
+    assert m["buffer_ms"] <= DEFAULT_CONTROLS["buffer_ms"] + 45
+    import soundfile as sf
+    x, sr = sf.read(str(tmp_path / s.recorder.last["file"]))
+    assert sr == 48000 and x.shape[1] == 2 and len(x) > 48000 and np.abs(x).max() > 0.05
+    s.close()
+
+
+def test_slow_engine_reports_dropouts():
+    s = JamSession(DemoEngine(compute_ms=60), output_factory=audio.NullOutput)
+    s.play(); time.sleep(1.5)
+    m = s.meters(); s.close()
+    assert m["underruns"] > 0 and m["frame"]["p95"] > 40 and m["late"] > 0
+
+
+def test_style_mixer_blends_and_caches():
+    import torch
+
+    class FakeSM:
+        calls = 0
+        def embed(self, t):
+            FakeSM.calls += 1
+            return torch.full((4,), float(len(t)))
+        def tokenize(self, e):
+            return np.array([int(round(float(e[0])))])
+    m = StyleMixer(FakeSM())
+    m.set_slots([{"id": "a", "text": "ab", "weight": 1}, {"id": "b", "text": "abcdef", "weight": 1},
+                 {"id": "c", "text": "zzzzzzzz", "weight": 0}])
+    time.sleep(0.3)
+    assert m.tokens == [4] and FakeSM.calls == 2
+    m.set_slots([{"id": "a", "text": "ab", "weight": 1}, {"id": "b", "text": "abcdef", "weight": 0}])
+    time.sleep(0.3)
+    assert m.tokens == [2] and FakeSM.calls == 2
+    m.set_slots([]); time.sleep(0.3)
+    assert m.tokens is None
+    m.close()
+
+
+def test_server_api_and_ws(tmp_path, monkeypatch):
+    from jamapp.server import create_app
+    monkeypatch.setattr(config, "RECORDINGS_DIR", tmp_path)
+    s = JamSession(DemoEngine(), output_factory=audio.NullOutput)
+    c = TestClient(create_app(s))
+    assert "MRT2" in c.get("/").text
+    st = c.get("/api/state").json()
+    assert st["engine"]["demo"] and st["controls"]["temperature"] == 1.1
+    with c.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "set", "values": {"temperature": 9, "drumless": True, "bogus": 1}})
+        ws.send_json({"type": "play"})
+        ws.send_json({"type": "note", "on": True, "pitch": 64})
+        ws.send_json({"type": "record", "on": True})
+        time.sleep(1.0)
+        m = None
+        for _ in range(40):
+            m = ws.receive_json()
+            if m["playing"] and m["recording"]["active"] and m["frames"] > 5:
+                break
+        assert m["playing"] and 64 in m["notes"] and m["recording"]["active"]
+        assert s.controls["temperature"] == 2.0 and s.controls["drumless"] is True
+        ws.send_json({"type": "stop"})
+        for _ in range(40):
+            m = ws.receive_json()
+            if not m["playing"]:
+                break
+        assert not m["playing"] and m["recording"]["last"]["seconds"] > 0.3
+    assert c.get("/recordings/" + m["recording"]["last"]["file"]).status_code == 200
+    assert c.get("/recordings/..%2Fx.wav").status_code == 404
+    assert c.post("/api/style-audio/0", content=b"nope").status_code == 400
+    s.close()
+
+
+@pytest.mark.skipif(not (config.VENDOR_DIR / "magenta_rt").is_dir(), reason="Space no clonado")
+def test_real_engine_against_vendor_port_cpu():
+    """Depthformer real (pesos al azar, CPU, fp32) + decodificador simulado."""
+    config.add_vendor_to_path()
+    import torch
+    from magenta_rt.torch.depthformer import Depthformer, config_for
+    from magenta_rt.torch.system import MagentaRT2
+    from jamapp import patches
+    from jamapp.engine import RealEngine
+    patches.disable_grad()
+    cfg = config_for("mrt2_small")
+    mrt = MagentaRT2.__new__(MagentaRT2)
+    mrt.cfg, mrt.device, mrt.dtype = cfg, "cpu", torch.float32
+    mrt.model = Depthformer(cfg).eval()
+    mrt._temporal_step = mrt._depth_step = None
+    mrt._style_model = None
+    mrt.num_musiccoca, mrt.codebook_size = cfg.musiccoca_rvq, cfg.codebook_size
+    seen = []
+    mrt.init_decode_state = lambda: {}
+    def decode_stream(codes, state):
+        seen.append(codes)
+        return torch.zeros(1, codes.shape[1] * 1920, 2)
+    mrt.decode_stream = decode_stream
+    eng = RealEngine(mrt, mode="eager")
+    c = dict(DEFAULT_CONTROLS, onsetmode=True)
+    out = eng.step(c, {60, 64}, [5] * 12)
+    assert out.shape == (1920, 2) and out.dtype == np.float32
+    assert seen[0].shape == (1, 1, 12) and not seen[0].requires_grad
+    src = eng.source
+    assert eng.had_onsets
+    eng.step(c, {60, 64}, [5] * 12)                  # el ataque pasa a sostenido: re-encode
+    assert eng.source is not src and not eng.had_onsets
+    src = eng.source
+    eng.step(c, {60, 64}, [5] * 12)                  # sin cambios: no re-encode
+    assert eng.source is src and not eng.source.requires_grad
+    eng.step(c, set(), None)                         # estilo enmascarado
+    assert eng.dstate["self"][0][0].shape[1] == 4
+    patches.warm_up(mrt, full=False, log=lambda *_: None)

@@ -1,0 +1,26 @@
+MRT2 Jam para Windows
+=====================
+
+Proyecto independiente y no oficial. No está afiliado a Google ni avalado por Google.
+
+Trabajo de terceros que esta app usa sin modificar
+--------------------------------------------------
+- Magenta RealTime 2 y su port PyTorch (paquete magenta_rt del Space
+  https://huggingface.co/spaces/magenta-community/magenta-rt-jam).
+  Copyright Google LLC. Código bajo Apache License 2.0.
+  Se clona en vendor/ durante la instalación; no se redistribuye en este repositorio.
+- Pesos del modelo: https://huggingface.co/google/magenta-realtime-2
+  Copyright Google LLC. Creative Commons Attribution 4.0 International (CC-BY 4.0),
+  con los términos de uso adicionales publicados en esa página. Se descargan con el
+  token de cada usuario; no se redistribuyen en este repositorio.
+- Referencia de diseño y experiencia de uso: apps Jam y Collider de
+  https://github.com/magenta/magenta-realtime (Copyright Google LLC, Apache 2.0).
+
+Código derivado
+---------------
+- jamapp/engine.py: la lógica de condicionamiento por cuadro de RealEngine.step está
+  portada de la función gpu_stream del app.py del Space (Google LLC, Apache 2.0).
+- jamapp/patches.py: la receta no_grad + torch.compile + calentamiento sigue los
+  hallazgos de https://huggingface.co/babakarto/magenta-rt-local-windows (Apache 2.0).
+
+El resto del código de este repositorio se publica bajo Apache License 2.0 (ver LICENSE).

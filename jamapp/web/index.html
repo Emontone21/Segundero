@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRT2 Jam para Windows</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>MRT2 Jam</h1>
+    <span id="engine" class="badge">…</span>
+    <span id="conn" class="badge bad" hidden>sin conexión</span>
+  </div>
+  <div class="transport">
+    <button id="play" class="big">▶ Tocar</button>
+    <button id="rec" disabled>● Grabar</button>
+    <button id="reset" title="Reinicia el estado del modelo">Reiniciar</button>
+    <span id="recinfo" class="muted"></span>
+  </div>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<section class="meters" aria-label="Medidores">
+  <div class="meter wide">
+    <label>ms por cuadro <small>(límite 40)</small></label>
+    <div class="val"><b id="m-avg">–</b> <small>prom · p95 <span id="m-p95">–</span> · máx <span id="m-max">–</span></small></div>
+    <div class="bar"><i id="m-bar"></i><u></u></div>
+  </div>
+  <div class="meter"><label title="Desde que el modelo lee tus notas hasta el parlante, más 20 ms promedio de espera al cuadro siguiente">latencia nota→sonido</label><div class="val"><b id="m-lat">–</b> <small>ms</small></div></div>
+  <div class="meter"><label>colchón</label><div class="val"><b id="m-buf">–</b> <small>ms</small></div></div>
+  <div class="meter"><label>VRAM</label><div class="val"><b id="m-vram">–</b> <small id="m-vram2"></small></div></div>
+  <div class="meter" id="m-cuts-box"><label>cortes</label><div class="val"><b id="m-cuts">0</b> <small id="m-late"></small></div></div>
+</section>
+
+<main>
+  <section class="card" id="styles-card">
+    <h2>Estilos <small id="style-status" class="muted"></small></h2>
+    <div id="slots"></div>
+    <div class="row">
+      <button id="add-slot">+ Agregar estilo</button>
+      <select id="presets"><option value="">Presets…</option></select>
+    </div>
+    <h3>Superficie <small class="muted">arrastrá el cursor blanco para mezclar; los puntos también se mueven</small></h3>
+    <canvas id="surface" width="640" height="300"></canvas>
+  </section>
+
+  <section class="card">
+    <h2>Audio y MIDI</h2>
+    <label class="field">Salida de audio
+      <select id="output"></select>
+    </label>
+    <p id="output-note" class="muted small"></p>
+    <label class="field">Teclado MIDI
+      <span class="inline"><select id="midi"></select><button id="refresh" title="Volver a buscar dispositivos">↻</button></span>
+    </label>
+    <p id="midi-note" class="muted small"></p>
+    <div id="sliders-audio"></div>
+
+    <h2>Parámetros</h2>
+    <div id="sliders"></div>
+    <div class="row checks">
+      <label><input type="checkbox" id="drumless"> Sin batería</label>
+      <label><input type="checkbox" id="onsetmode"> Marcar ataques</label>
+      <label><input type="checkbox" id="solo" title="El modelo toca solo tus notas"> Solo mis notas</label>
+    </div>
+    <label class="field">Semilla <span class="inline"><input type="number" id="seed" min="0" value="0"><button id="reseed">Al azar</button></span></label>
+  </section>
+</main>
+
+<section class="card piano-card">
+  <div class="row between">
+    <h2>Piano <small class="muted">teclas A W S E D F T G Y H U J K O L P · Z/X cambian de octava</small></h2>
+    <div class="inline"><button id="oct-down">− octava</button><span id="oct-label" class="muted"></span><button id="oct-up">+ octava</button><button id="panic" title="Apaga todas las notas">Pánico</button></div>
+  </div>
+  <div id="piano"></div>
+</section>
+
+<footer>
+  Interfaz y motor local: este proyecto (Apache-2.0). Modelo <a href="https://huggingface.co/google/magenta-realtime-2" target="_blank" rel="noopener">Magenta RealTime 2</a>
+  y su port PyTorch: © Google LLC (código Apache-2.0, pesos CC-BY 4.0). Proyecto independiente, no afiliado a Google.
+  Sos responsable de lo que generes y de su uso.
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
