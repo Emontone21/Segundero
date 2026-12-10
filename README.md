@@ -19,7 +19,7 @@ como dependencia sin modificar, con los pesos de
 ## Requisitos
 
 - Windows 10/11, GPU NVIDIA con driver al día. Referencia: RTX 4070 (12 GB).
-- [Python 3.11](https://www.python.org/downloads/release/python-3119/) y [git](https://git-scm.com/download/win).
+- Python 3.11 y git: si faltan, `install.bat` los instala solo con winget (incluido en Windows 11).
 - Una cuenta de Hugging Face con los términos de `google/magenta-realtime-2` aceptados.
 
 ## Instalación
