@@ -8,6 +8,7 @@ import numpy as np
 from . import audio, config
 from .engine import DEFAULT_CONTROLS
 from .inputs import LiveInput, MidiInput, NoteState, Recorder, StyleMixer
+from .rhythm import Accompanist
 
 LIMITS = {"temperature": (0.0, 2.0), "top_k": (1, 1024), "cfg_style": (0.0, 5.0), "cfg_notes": (0.0, 5.0),
           "cfg_drums": (0.0, 5.0), "unmask": (0, 127), "seed": (0, 2**31 - 1), "volume": (0.0, 2.0),
@@ -42,6 +43,9 @@ class JamSession:
         self.midi = MidiInput(self.notes)
         self.styles = StyleMixer(engine.style_model)
         self.live = LiveInput(self.styles)
+        self.accomp = Accompanist(lambda: self.live.tracker)
+        self.accomp_log = None                       # solo para pruebas: [(instante en que suena, notas)]
+        self._acc_notes = set()                      # notas del acompañamiento en el último cuadro (para mostrarlas)
         self.recorder = Recorder()
         self.ring = audio.RingBuffer()
         self.stats = FrameStats()
@@ -143,6 +147,7 @@ class JamSession:
         eng, ring = self.engine, self.ring
         tconds = collections.deque()                 # instante de lectura del condicionamiento, por cuadro
         acc = 0
+        gate = 0.0 if self.accomp.enabled else 1.0   # compuerta del acompañamiento: 0 = silencio
         try:
             while not self._stop.is_set():
                 if self._reset:
@@ -154,7 +159,25 @@ class JamSession:
                     continue
                 c = self.controls
                 t_cond = time.perf_counter()
-                out = eng.step(c, self.notes.take(), self.styles.tokens)
+                notes, target = self.notes.take(), 1.0
+                if not self.accomp.enabled:
+                    self._acc_notes = set()
+                else:
+                    # Las notas se piden para el instante en que este cuadro va a SONAR
+                    # (ahora + latencia medida hasta el parlante), así caen sobre el pulso.
+                    lat = ring.latency_ms
+                    lat = (c["buffer_ms"] + 60.0 if lat is None else lat) / 1000.0
+                    extra, target = self.accomp.frame(t_cond, lat)
+                    notes = notes | extra
+                    self._acc_notes = extra
+                    if self.accomp_log is not None:
+                        self.accomp_log.append((t_cond + lat, extra))
+                out = eng.step(c, notes, self.styles.tokens)
+                if gate != target or target < 1.0:   # sin música de fondo: rampa de ~120 ms al entrar y salir
+                    step = len(out) / config.SR / 0.12
+                    g1 = min(target, gate + step) if target > gate else max(target, gate - step)
+                    out = out * np.linspace(gate, g1, len(out), dtype=np.float32)[:, None]
+                    gate = g1
                 ms = (time.perf_counter() - t_cond) * 1000.0 / eng.chunk
                 self.stats.add(ms, eng.chunk)
                 tconds.extend([t_cond] * eng.chunk)
@@ -189,7 +212,7 @@ class JamSession:
             "out_latency_ms": None if out is None else out.latency * 1000.0,
             "underruns": self.ring.underruns,
             "vram": self.engine.vram(),
-            "notes": self.notes.current(),
+            "notes": sorted(set(self.notes.current()) | (self._acc_notes if self.playing else set())),
             "style": {"status": self.styles.status, "error": self.styles.error,
                       "audio": self.styles.audio_names()},
             "recording": {"active": self.recorder.active,
@@ -199,4 +222,5 @@ class JamSession:
             "error": self.error or self.output_error,
             "midi": {"name": self.midi.name, "error": self.midi.error},
             "input": self.live.info(),
+            "accomp": dict(self.accomp.info, error=self.accomp.error, enabled=self.accomp.enabled),
         }

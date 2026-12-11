@@ -56,19 +56,51 @@ pasos original, si la de cuadro entero diera problemas), `--eager`, `--dtype fp1
 - **Estilos**: hasta 6, cada uno con su peso. Se mezclan en vivo con los sliders o arrastrando
   el cursor de la **superficie** (como Collider). El botón **♪ Clip** usa un archivo de audio
   (wav, flac, ogg, mp3) como referencia de estilo en lugar de texto.
-- **Entrada de audio en vivo** (batería electrónica, instrumento o micrófono por una interfaz
-  como una Focusrite Scarlett): elegila en "Entrada de audio en vivo". Aparece un estilo
-  "🎙 Entrada en vivo" con su peso; la app analiza los últimos 10 s de lo que tocás cada 4 s y
-  va llevando la música hacia ese carácter. Mezclalo con estilos de texto para decir qué banda
-  querés alrededor (por ejemplo "funk bass and electric piano") y activá **Sin batería** para
-  que el modelo no agregue la suya. **Límite del modelo:** MRT2 no escucha el audio cuadro a
-  cuadro, así que **no sigue tu tempo ni tus golpes**; solo toma el estilo. El acompañamiento
-  sincronizado es lo que hace Magenta RealTime 3, que no tiene port para Windows en este proyecto.
+- **Acompañar mi ritmo** (batería electrónica por una interfaz como una Focusrite Scarlett):
+  ver la sección de abajo. La app queda en silencio, escucha tu batería, detecta el tempo y hace
+  entrar bajo y acordes sobre tu pulso.
+- **Entrada de audio como estilo**: con el selector al lado de la entrada en "Usar como estilo",
+  aparece un estilo "🎙 Entrada en vivo" con su peso; la app analiza los últimos 10 s de lo que
+  entra cada 4 s y lleva la música hacia ese carácter (no sigue el tempo).
 - **Parámetros**: temperatura, top-k, fuerza del estilo, de las notas y de la batería, ancho
   libre alrededor de tus notas, sin batería, marcar ataques, "solo mis notas", semilla.
 - **Medidores**: ms por cuadro (promedio, p95, máximo, contra el límite de 40 ms), latencia
   nota→sonido, colchón, VRAM y cortes. Si no llega a tiempo real aparece un aviso rojo.
 - **Grabar** escribe un WAV (48 kHz, estéreo, 24 bits) en `recordings\`.
+
+## Acompañar mi ritmo
+
+Pensado para tocar la batería y que la app ponga el resto de la banda **a tu tempo**, sin música
+de fondo antes de que empieces.
+
+1. En "Audio y MIDI", elegí tu interfaz en **Entrada de audio en vivo** y dejá el selector de al
+   lado en **Seguir mi ritmo**. Golpeá la batería: la barra de nivel se tiene que mover.
+2. En Estilos, escribí qué instrumentos querés, por ejemplo `funk bass and electric piano`.
+3. En la tarjeta **Acompañar mi ritmo**: elegí los acordes (uno por compás, por ejemplo
+   `Am F C G`, o una progresión de la lista), el patrón del bajo y el de los acordes, y marcá
+   **Activar**. Eso también activa "Sin batería", "Marcar ataques" y "Solo mis notas".
+4. Apretá **▶ Tocar**. No suena nada. Empezá a tocar **en el tiempo 1**: a los 3-4 segundos la
+   app muestra tu tempo y entra en el siguiente comienzo de compás. Si dejás de tocar unos
+   3 segundos, se calla y espera.
+
+Controles: **÷2 / ×2** si muestra la mitad o el doble de tu tempo (pasa por debajo de ~72 y por
+encima de ~160 BPM); **El 1 es ahora** si los cambios de acorde caen corridos; **Ajuste fino**
+para adelantar o atrasar el acompañamiento unos milisegundos.
+
+**Qué es y qué no es.** Magenta RealTime 2 no escucha audio, así que no puede seguirte por sí
+solo. Acá el tempo lo detecta la app (`jamapp/rhythm.py`), que escribe un bajo y unos acordes
+sobre tu pulso con la progresión que elegiste; el modelo los toca con el sonido del estilo. No
+inventa las partes escuchándote, no sigue tus cortes ni tus dinámicas, y solo maneja 4/4. El
+acompañamiento que de verdad escucha y responde es **Magenta RealTime 3**: existe para Windows
+(por ejemplo `Kokumum/live-jam-mrt3-windows` y el port PyTorch `magenta-community/magenta-realtime-3`),
+pero pide una GPU NVIDIA de 12 GB o más; en una de 6 GB no entra. Se puede probar en el navegador
+en el Space `magenta-community/magenta-rt3`.
+
+Estado de las pruebas: el seguidor de tempo está probado con baterías sintéticas (rock, funk,
+shuffle, medio tiempo, 74-158 BPM, con variaciones humanas) y da 1-3 ms de error sobre el pulso;
+la cadena completa está probada con el motor demo y una batería simulada. **No está probado**
+con una batería real ni con el modelo real, así que cómo suena musicalmente está por verse.
+Para probar sin batería: `run.bat --sim-drummer 110`.
 
 ## Arquitectura
 
@@ -92,7 +124,8 @@ backend sin cambiarlo.
 - `jamapp/engine.py` — motor real y motor demo.
 - `jamapp/session.py` — hilo de generación, transporte y medidores.
 - `jamapp/audio.py` — buffer circular y salida WASAPI.
-- `jamapp/inputs.py` — notas, MIDI, mezcla de estilos, grabación.
+- `jamapp/inputs.py` — notas, MIDI, mezcla de estilos, entrada de audio, grabación.
+- `jamapp/rhythm.py` — seguidor de tempo y acompañamiento (bajo y acordes sobre el pulso).
 - `jamapp/server.py` + `jamapp/web/` — servidor local e interfaz.
 - `jamapp/patches.py` — todo lo que se corrige o acelera sobre el port (ver abajo).
 

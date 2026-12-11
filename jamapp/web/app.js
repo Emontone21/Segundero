@@ -60,7 +60,9 @@ function onMeters(m) {
   $("in-level").style.width = Math.min(100, Math.sqrt(inp.level) * 100) + "%";
   $("in-level").style.background = inp.level > 0.98 ? "var(--bad)" : "var(--ok)";
   $("input-note").textContent = inp.error || (inp.name == null ? "" :
-    `${inp.status}${inp.age != null ? ` · estilo actualizado hace ${inp.age.toFixed(0)} s` : ""}`);
+    inp.mode === "ritmo" ? (inp.simulated ? `Batería de prueba a ${inp.simulated} BPM (no es tu batería).` : "Escuchando tu ritmo.")
+      : `${inp.status}${inp.age != null ? ` · estilo actualizado hace ${inp.age.toFixed(0)} s` : ""}`);
+  onAccomp(m.accomp, inp);
 
   remote = new Set(m.notes);
   paintKeys();
@@ -85,11 +87,56 @@ $("panic").onclick = () => { mine.clear(); send({ type: "panic" }); };
 const deviceId = () => ($("output").value === "" ? null : Number($("output").value));
 $("output").onchange = () => send({ type: "output", device: deviceId() });
 $("midi").onchange = () => send({ type: "midi", name: $("midi").value });
-$("input").onchange = () => {
-  const on = $("input").value !== "";
-  send({ type: "input", device: on ? Number($("input").value) : null });
-  syncLiveSlot(on);
+$("input").onchange = $("input-mode").onchange = () => {
+  const on = $("input").value !== "", mode = $("input-mode").value;
+  send({ type: "input", device: on ? Number($("input").value) : null, mode });
+  syncLiveSlot(on && mode === "estilo");
 };
+
+// ---------- acompañar mi ritmo ----------
+const ACC_STATES = {
+  "apagado": "Apagado", "sin entrada": "Elegí la entrada de audio de tu batería", "esperando": "Esperando que toques…",
+  "escuchando": "Escuchando tu ritmo…", "entrando": "Te entendí: entro en el próximo compás", "siguiendo": "Tocando con vos",
+};
+const ACC_PRESETS = [
+  ["Pop · Am F C G", "Am F C G"], ["Rock · E A B A", "E A B A"], ["Funk · Em7 (un acorde)", "Em7"],
+  ["Blues en La (12 compases)", "A7 A7 A7 A7 D7 D7 A7 A7 E7 D7 A7 E7"], ["Jazz · Dm7 G7 Cmaj7 Cmaj7", "Dm7 G7 Cmaj7 Cmaj7"],
+  ["Reggae · Am Dm", "Am Dm"], ["Balada · C G Am F", "C G Am F"], ["Menor · Dm Bb F C", "Dm Bb F C"],
+];
+const PATTERN_NAMES = { ninguno: "Ninguno", redondas: "Redondas (una por compás)", blancas: "Blancas (1 y 3)", negras: "Negras (cada tiempo)",
+  corcheas: "Corcheas", sincopado: "Sincopado", sostenidos: "Sostenidos", "2y4": "Golpes en 2 y 4", contratiempo: "A contratiempo" };
+let lastBeat = 0;
+function sendAccomp(values) { send({ type: "accomp", values }); }
+function onAccomp(a, inp) {
+  const st = a.enabled ? (inp.name == null ? "sin entrada" : a.state) : "apagado";
+  $("acc-state").textContent = ACC_STATES[st] || st;
+  $("acc-bpm").textContent = a.bpm ? a.bpm.toFixed(0) : "–";
+  $("acc-pos").textContent = st === "siguiendo" ? `Compás ${a.bar} · tiempo ${a.beat} · acorde ${a.chord}` : "";
+  $("acc-error").textContent = a.error || "";
+  const led = $("acc-led");
+  led.className = "led" + (st === "siguiendo" ? " on" : st === "apagado" ? "" : " wait");
+  if (st === "siguiendo" && a.beat !== lastBeat) { led.classList.add("beat"); setTimeout(() => led.classList.remove("beat"), 90); }
+  lastBeat = a.beat || 0;
+  $("accomp-card").classList.toggle("active", !!a.enabled);
+}
+$("acc-on").onchange = () => {
+  const on = $("acc-on").checked;
+  sendAccomp({ enabled: on, chords: $("acc-chords").value, bass: $("acc-bass").value, comp: $("acc-comp").value,
+               offset_ms: Number($("acc-offset").value) });
+  if (on) {   // para que el modelo toque SOLO lo que va a tiempo: sin batería propia, ataques marcados, solo las notas dadas
+    $("drumless").checked = $("onsetmode").checked = $("solo").checked = true; $("s-unmask").disabled = true;
+    send({ type: "set", values: { drumless: true, onsetmode: true, unmask: 127 } });
+    if ($("input-mode").value !== "ritmo") { $("input-mode").value = "ritmo"; $("input").onchange(); }
+  }
+};
+$("acc-chords").onchange = () => sendAccomp({ chords: $("acc-chords").value });
+$("acc-presets").onchange = () => { if ($("acc-presets").value) { $("acc-chords").value = $("acc-presets").value; $("acc-presets").value = ""; $("acc-chords").onchange(); } };
+$("acc-bass").onchange = () => sendAccomp({ bass: $("acc-bass").value });
+$("acc-comp").onchange = () => sendAccomp({ comp: $("acc-comp").value });
+$("acc-offset").oninput = () => { $("acc-offset").nextElementSibling.textContent = $("acc-offset").value; sendAccomp({ offset_ms: Number($("acc-offset").value) }); };
+$("acc-half").onclick = () => send({ type: "tempo", factor: 0.5 });
+$("acc-double").onclick = () => send({ type: "tempo", factor: 2 });
+$("acc-anchor").onclick = () => send({ type: "anchor" });
 $("refresh").onclick = loadState;
 
 // ---------- sliders ----------
@@ -339,7 +386,18 @@ async function loadState() {
   input.innerHTML = '<option value="">Ninguna</option>';
   for (const d of state.inputs) input.add(new Option(`${d.name} (${d.channels} canales)`, d.id));
   input.value = state.input != null ? state.input : "";
-  syncLiveSlot(state.input != null);
+  $("input-mode").value = state.input_mode;
+  syncLiveSlot(state.input != null && state.input_mode === "estilo");
+
+  const ac = state.accomp;
+  if ($("acc-bass").options.length === 0) {
+    for (const k of ac.bass_patterns) $("acc-bass").add(new Option(PATTERN_NAMES[k] || k, k));
+    for (const k of ac.comp_patterns) $("acc-comp").add(new Option(PATTERN_NAMES[k] || k, k));
+    for (const [label, v] of ACC_PRESETS) $("acc-presets").add(new Option(label, v));
+  }
+  $("acc-on").checked = ac.enabled; $("acc-chords").value = ac.chords;
+  $("acc-bass").value = ac.bass; $("acc-comp").value = ac.comp;
+  $("acc-offset").value = ac.offset_ms; $("acc-offset").nextElementSibling.textContent = ac.offset_ms;
 
   const c = state.controls;
   for (const [k] of SLIDERS.concat(AUDIO_SLIDERS)) setSlider(k, c[k]);

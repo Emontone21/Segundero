@@ -226,6 +226,7 @@ def test_live_input_follows_audio_and_ignores_silence():
     m = StyleMixer(FakeSM())
     m.set_slots([{"id": "live", "live": True, "weight": 1}])
     live = LiveInput(m, interval=60)
+    live.mode = "estilo"
     live._start(48000)
     live.feed(np.zeros((48000 * 3, 2), np.float32))
     assert live.tick() is False and m.tokens is None          # silencio: no cambia el estilo
@@ -280,3 +281,121 @@ def test_compile_decoder_verifies_against_original_cpu():
     mrt.decode_stream = lambda codes, state: MagentaRT2.decode_stream(mrt, codes, state) * 2   # "original" distinto
     with pytest.raises(RuntimeError, match="no coincide"):
         patches.compile_decoder(mrt, chunk=1, frames=5)
+
+
+# ---------------- seguir el ritmo de la batería ----------------
+def _track(bpm, seconds=14, pattern=None, jitter=0.0, sr=48000, block=480, accel=0.0):
+    from jamapp.rhythm import BeatTracker, synth_drums
+    rng = np.random.default_rng(1)
+    bt = [0.0]
+    while bt[-1] < seconds:
+        bt.append(bt[-1] + 60 / (bpm + accel * bt[-1]))
+    bt = np.array(bt)
+    y = np.concatenate([np.zeros(int(0.7 * sr), np.float32),
+                        synth_drums(sr, np.sort(bt + rng.normal(0, jitter, len(bt))), pattern=pattern)])
+    tr, T0, lock = BeatTracker(sr), 5000.0, None
+    for i in range(0, len(y) - block, block):
+        tr.feed(y[i:i + block], T0 + (i + block) / sr)
+        if tr.clock and lock is None:
+            lock = (i + block) / sr - 0.7
+    assert tr.clock is not None, "no enganchó"
+    t0, b0, P = tr.clock
+    true = T0 + 0.7 + bt[(bt > seconds - 4) & (bt < seconds - 0.3)]
+    pos = b0 + (true - t0) / P
+    err_ms = np.abs((pos - np.round(pos)) * P * 1000).max()
+    first = b0 + (T0 + 0.7 - t0) / P                           # el primer golpe tiene que ser el tiempo 1
+    return 60 / P, err_ms, lock, round(first) % 4, tr
+
+
+@pytest.mark.parametrize("bpm", [76, 92, 104, 120, 133, 150])
+def test_beat_tracker_locks_to_tempo_and_phase(bpm):
+    est, err_ms, lock, first, tr = _track(bpm)
+    assert abs(est / bpm - 1) < 0.01 and err_ms < 12 and lock < 5.0 and first == 0, (est, err_ms, lock, first)
+    assert tr.entry % 4 == 0 and tr.entry >= 4
+
+
+def test_beat_tracker_handles_human_timing_syncopation_and_tempo_drift():
+    funk = {"kick": [0, 1.5, 2.5], "snare": [1, 3], "hat": [i / 4 for i in range(16)]}
+    est, err_ms, _, first, _ = _track(104, pattern=funk, jitter=0.008)
+    assert abs(est / 104 - 1) < 0.015 and err_ms < 20 and first == 0
+    est, err_ms, _, _, _ = _track(100, seconds=26, accel=0.5, jitter=0.005)   # acelera de 100 a 113 BPM
+    assert 109 < est < 114.5 and err_ms < 30, (est, err_ms)
+    est, err_ms, _, _, _ = _track(120, sr=44100, block=441)
+    assert abs(est - 120) < 1 and err_ms < 10
+
+
+def test_beat_tracker_ignores_noise_resets_and_takes_tempo_hints():
+    from jamapp.rhythm import BeatTracker
+    tr = BeatTracker(48000)
+    rng = np.random.default_rng(0)
+    for i in range(600):
+        tr.feed(rng.normal(0, 0.001, 480).astype(np.float32), 100 + i * 0.01)
+    assert tr.onsets == 0 and tr.snapshot(106)["state"] == "esperando" and not tr.stale(106)
+    est, _, _, _, tr = _track(120)
+    now = tr._env_time
+    assert tr.snapshot(now)["state"] == "siguiendo" and not tr.stale(now) and tr.stale(now + 4)
+    tr.prefer(0.5)                                              # "es la mitad"
+    assert abs(60 / tr.clock[2] - 60) < 1 and tr.entry % 4 == 0
+    tr.reset()
+    assert tr.clock is None and tr.snapshot(now)["state"] == "esperando"
+
+
+def test_chords_and_accompaniment_patterns():
+    from jamapp.rhythm import Accompanist, bass_pitch, chord_pitches, parse_chords
+    assert [c[1] for c in parse_chords("Am F C G")] == [9, 5, 0, 7]
+    assert [c[1:] for c in parse_chords("Lam | Fa#m7, Sib - Do7 Emaj7 Bb")] == [
+        (9, (0, 3, 7)), (6, (0, 3, 7, 10)), (10, (0, 4, 7)), (0, (0, 4, 7, 10)), (4, (0, 4, 7, 11)), (10, (0, 4, 7))]
+    with pytest.raises(ValueError):
+        parse_chords("Am Xyz")
+    assert bass_pitch(4) == 28 and bass_pitch(9) == 33 and 28 <= bass_pitch(3) <= 39
+    a = Accompanist(lambda: None)
+    assert a.frame(0.0, 0.2) == (set(), 0.0) and a.info["state"] == "sin entrada"
+    a.configure(chords="Am F", bass="negras", comp="2y4")
+    P = 0.5
+    n, bar, name = a.notes_at(0.0, P)
+    assert n == {33} and (bar, name) == (0, "Am")
+    assert a.notes_at(0.9, P)[0] == set()                       # silencio antes de repetir la nota
+    assert a.notes_at(1.0, P)[0] == {33} | set(chord_pitches(9, (0, 3, 7)))    # tiempo 2: bajo + acorde
+    assert a.notes_at(3.0, P)[0] >= {33 + 7}                    # tiempo 4: la quinta
+    assert a.notes_at(4.0, P)[2] == "F" and a.notes_at(8.0, P)[2] == "Am"      # un acorde por compás, en bucle
+    a.configure(chords="nada")
+    assert a.error and a.chords_text == "Am F"                  # un error no pisa la progresión que andaba
+
+
+def test_accompaniment_stays_silent_then_enters_on_the_drummers_beat(tmp_path, monkeypatch):
+    """De punta a punta con el motor demo: batería de prueba a 120 BPM -> silencio hasta
+    enganchar -> el bajo cae sobre el pulso -> al dejar de tocar, vuelve el silencio."""
+    monkeypatch.setattr(config, "RECORDINGS_DIR", tmp_path)
+    s = JamSession(DemoEngine(), output_factory=audio.NullOutput)
+    s.accomp.configure(enabled=True, chords="Am F C G", bass="negras", comp="ninguno")
+    s.accomp_log = []
+    s.recorder.start()
+    s.play()
+    t_play0 = time.perf_counter()
+    beats = s.live.open_simulated(bpm=120, start_after=1.0, seconds=9.0)
+    time.sleep(8.5)
+    m = s.meters()
+    assert m["accomp"]["state"] == "siguiendo" and abs(m["accomp"]["bpm"] - 120) < 2, m["accomp"]
+    assert m["underruns"] <= 1
+    time.sleep(5.5)                                             # la batería paró a los 10 s
+    m2 = s.meters()
+    log = list(s.accomp_log)
+    s.stop()
+    assert m2["accomp"]["state"] == "esperando", m2["accomp"]
+    # ataques del bajo: cuadros donde aparece una nota que no estaba en el cuadro anterior
+    onsets = [t for (t, n), (_, prev) in zip(log[1:], log[:-1]) if n - prev]
+    assert len(onsets) >= 8
+    first = onsets[0] - beats[0]
+    assert 3.5 < first < 6.5, first                             # entra recién al enganchar, en un comienzo de compás
+    k = np.round((np.array(onsets) - beats[0]) / 0.5)
+    err = np.array(onsets) - (beats[0] + k * 0.5)
+    assert np.abs(err).max() < 0.06 and abs(np.median(err)) < 0.03, err   # sobre el pulso (cuadros de 40 ms)
+    assert int(k[0]) % 4 == 0                                   # el primer golpe fue el 1: entra en un 1
+    # sin música de fondo: el audio es silencio antes de entrar y después de que para la batería
+    import soundfile as sf
+    x, sr = sf.read(str(tmp_path / s.recorder.last["file"]))
+    lead = onsets[0] - t_play0
+    assert np.abs(x[: int((lead - 0.6) * sr)]).max() < 1e-4
+    assert np.abs(x[int((lead + 0.3) * sr): int((lead + 3) * sr)]).max() > 0.05
+    assert np.abs(x[-int(1.0 * sr):]).max() < 1e-4
+    s.close()

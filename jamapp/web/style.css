@@ -63,6 +63,20 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .checks label { font-size: 13px; display: flex; gap: 6px; align-items: center; }
 
+.accomp-card { margin-top: 14px; }
+.accomp-card.active { border-color: var(--accent); }
+.acc-grid { display: grid; grid-template-columns: 250px 1fr; gap: 22px; margin-top: 12px; }
+.acc-status { background: var(--panel2); border-radius: 10px; padding: 14px; }
+.led-row { display: flex; align-items: center; gap: 9px; }
+.led { width: 14px; height: 14px; border-radius: 50%; background: var(--line); transition: background .06s; }
+.led.wait { background: var(--warn); } .led.on { background: var(--ok); } .led.beat { background: #fff; box-shadow: 0 0 10px #fff; }
+.acc-bpm { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
+.acc-bpm small { font-size: 13px; font-weight: 400; color: var(--muted); }
+.acc-btns { margin-top: 12px; flex-wrap: wrap; } .acc-btns button { padding: 5px 9px; font-size: 13px; }
+.acc-selects .field { flex: 1; }
+.switch { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+@media (max-width: 900px) { .acc-grid { grid-template-columns: 1fr; } }
 .piano-card { margin-top: 14px; }
 #piano { position: relative; height: 150px; margin-top: 12px; user-select: none; touch-action: none; }
 .key { position: absolute; top: 0; border-radius: 0 0 5px 5px; display: flex; align-items: flex-end; justify-content: center; font-size: 10px; padding-bottom: 5px; }

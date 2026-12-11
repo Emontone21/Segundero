@@ -241,10 +241,11 @@ class StyleMixer:
 class LiveInput:
     """Entrada de audio en vivo (p. ej. una batería electrónica por una Focusrite Scarlett).
 
-    Guarda los últimos 10 s de lo que entra y, cada `interval` segundos, calcula su
-    embedding de MusicCoCa y lo publica como el estilo "en vivo" del mezclador. El modelo
-    (MRT2) NO escucha el audio cuadro a cuadro: toma su carácter como referencia de estilo,
-    no se sincroniza con el tempo ni con los golpes.
+    Dos usos, según `mode`:
+      "ritmo"  -> alimenta un BeatTracker (rhythm.py) que detecta tempo y pulso, para que el
+                  acompañamiento entre a tiempo con lo que se toca.
+      "estilo" -> guarda los últimos 10 s y, cada `interval` segundos, calcula su embedding
+                  de MusicCoCa y lo publica como el estilo "en vivo" del mezclador.
     """
     WINDOW = 10.0          # segundos que se analizan
     MIN_SECONDS = 2.0
@@ -252,6 +253,10 @@ class LiveInput:
 
     def __init__(self, styles, interval=4.0):
         self.styles, self.interval = styles, interval
+        self.mode = "ritmo"
+        self.tracker = None            # BeatTracker mientras la entrada está abierta
+        self.simulated = None          # BPM de la batería de prueba, si se usa
+        self._in_latency = 0.0
         self.stream = None
         self.device = self.name = self.error = None
         self.sr = 48000
@@ -264,8 +269,14 @@ class LiveInput:
         self._stop = threading.Event()
         self._thread = None
 
-    def open(self, device):
+    def open(self, device, mode=None):
         from . import audio
+        if mode in ("ritmo", "estilo"):
+            if mode != self.mode and mode == "ritmo":
+                self.styles.set_live(None)
+            self.mode = mode
+        if device is not None and device == self.device and self.stream is not None:
+            return                                   # mismo dispositivo: solo cambió el modo
         self.close()
         if device is None:
             return
@@ -275,31 +286,71 @@ class LiveInput:
             sr = int(info["default_samplerate"])
             self._start(sr, device, info["name"])
             self.stream = sd.InputStream(samplerate=sr, channels=min(2, info["max_input_channels"]),
-                                         dtype="float32", device=device, callback=self._cb,
+                                         dtype="float32", device=device, callback=self._cb, latency="low",
                                          extra_settings=audio.wasapi_settings(device))
+            self._in_latency = float(self.stream.latency)
             self.stream.start()
         except Exception as e:
             self.close()
             self.error = f"No pude abrir la entrada de audio: {type(e).__name__}: {e}"
             raise RuntimeError(self.error)
 
+    def open_simulated(self, bpm=110.0, start_after=2.0, seconds=600.0):
+        """Batería de prueba: alimenta la entrada con un ritmo sintético a tiempo real.
+        Devuelve los instantes reales (perf_counter) de cada tiempo, para las pruebas."""
+        from .rhythm import synth_drums
+        self.close()
+        sr, block = 48000, 480
+        self._start(sr, None, f"Batería de prueba ({bpm:.0f} BPM)")
+        self.simulated = float(bpm)
+        beats = np.arange(0, seconds, 60.0 / bpm)
+        y = synth_drums(sr, beats)
+        t0 = time.perf_counter() + start_after
+        stop = self._stop
+
+        def run():
+            i = 0
+            while not stop.is_set() and i + block <= len(y):
+                due = t0 + (i + block) / sr
+                d = due - time.perf_counter()
+                if d > 0:
+                    time.sleep(d)
+                self.feed(y[i:i + block], due)
+                i += block
+        threading.Thread(target=run, daemon=True).start()
+        return t0 + beats
+
     def _start(self, sr, device=None, name="entrada"):
+        from .rhythm import BeatTracker
         self.sr, self.device, self.name, self.error = sr, device, name, None
         self._buf, self._n = np.zeros(int(sr * self.WINDOW), np.float32), 0
+        self.tracker = BeatTracker(sr)
         self.status = "esperando audio"
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
         self._thread.start()
 
     def _cb(self, indata, frames, t, status):
-        self.feed(indata)
+        # instante real de la última muestra del bloque: ahora - (retraso de captura) + duración
+        now = time.perf_counter()
+        delay = self._in_latency
+        try:
+            d = t.currentTime - t.inputBufferAdcTime
+            if 0.0 < d < 0.5:
+                delay = d
+        except Exception:
+            pass
+        self.feed(indata, now - delay + frames / self.sr)
 
-    def feed(self, block):
-        """block [n] o [n,canales] float32. Lo llama el callback de audio."""
+    def feed(self, block, t_end=None):
+        """block [n] o [n,canales] float32; t_end: instante (perf_counter) de su última muestra."""
         x = np.asarray(block, np.float32)
         if x.ndim == 2:
             x = x.mean(axis=1)
         self.level = max(float(np.abs(x).max(initial=0.0)), self.level * 0.8)
+        tr = self.tracker
+        if tr is not None and self.mode == "ritmo":
+            tr.feed(x, time.perf_counter() if t_end is None else t_end)
         x = x[-len(self._buf):]
         with self._lock:
             i = self._n % len(self._buf)
@@ -319,6 +370,9 @@ class LiveInput:
 
     def tick(self):
         """Analiza la ventana actual y actualiza el estilo en vivo. Devuelve True si lo hizo."""
+        if self.mode != "estilo":
+            self.status = "siguiendo tu ritmo"
+            return False
         x = self.window()
         if len(x) < self.sr * self.MIN_SECONDS:
             return False
@@ -349,11 +403,13 @@ class LiveInput:
             except Exception:
                 pass
         self.stream = self.device = self.name = self.updated = None
+        self.tracker = self.simulated = None
         self.level, self.status = 0.0, "apagada"
         self.styles.set_live(None)
 
     def info(self):
         return {"name": self.name, "device": self.device, "level": round(self.level, 3), "status": self.status,
+                "mode": self.mode, "simulated": self.simulated,
                 "error": self.error, "age": None if self.updated is None else round(time.time() - self.updated, 1)}
 
 

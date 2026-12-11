@@ -19,6 +19,8 @@ def main():
     ap.add_argument("--style-device", choices=["cuda", "cpu"], default="cuda")
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--sim-drummer", type=float, metavar="BPM", default=None,
+                    help="batería de prueba a ese tempo, para probar el acompañamiento sin batería")
     a = ap.parse_args()
 
     if a.demo:
@@ -40,6 +42,8 @@ def main():
     from .server import create_app
     from .session import JamSession
     session = JamSession(engine)
+    if a.sim_drummer:
+        session.live.open_simulated(a.sim_drummer)
     url = f"http://127.0.0.1:{a.port}"
     print(f"\nListo. Abrí {url}  (Ctrl+C para salir)")
     if not a.no_browser:

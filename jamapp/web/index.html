@@ -57,8 +57,12 @@
       <span class="inline"><select id="midi"></select><button id="refresh" title="Volver a buscar dispositivos">↻</button></span>
     </label>
     <p id="midi-note" class="muted small"></p>
-    <label class="field" title="Lo que entra por acá se usa como referencia de estilo: la música se va pareciendo a lo que tocás. No sigue tu tempo.">Entrada de audio en vivo <small>(batería, instrumento, micrófono)</small>
-      <select id="input"></select>
+    <label class="field">Entrada de audio en vivo <small>(batería, instrumento, micrófono)</small>
+      <span class="inline"><select id="input"></select>
+        <select id="input-mode" title="Qué hace la app con lo que entra">
+          <option value="ritmo">Seguir mi ritmo</option>
+          <option value="estilo">Usar como estilo</option>
+        </select></span>
     </label>
     <div class="level" id="in-level-box" hidden><i id="in-level"></i></div>
     <p id="input-note" class="muted small"></p>
@@ -74,6 +78,41 @@
     <label class="field">Semilla <span class="inline"><input type="number" id="seed" min="0" value="0"><button id="reseed">Al azar</button></span></label>
   </section>
 </main>
+
+<section class="card accomp-card" id="accomp-card">
+  <div class="row between">
+    <h2>Acompañar mi ritmo <small class="muted">en silencio hasta que toques; entra cuando entiende tu tempo y se calla cuando parás</small></h2>
+    <label class="switch"><input type="checkbox" id="acc-on"> <b>Activar</b></label>
+  </div>
+  <div class="acc-grid">
+    <div class="acc-status">
+      <div class="led-row"><span id="acc-led" class="led"></span><b id="acc-state">Apagado</b></div>
+      <div class="acc-bpm"><span id="acc-bpm">–</span> <small>BPM</small></div>
+      <div id="acc-pos" class="muted"></div>
+      <div class="inline acc-btns">
+        <button id="acc-half" title="El tempo real es la mitad del que muestra">÷2</button>
+        <button id="acc-double" title="El tempo real es el doble del que muestra">×2</button>
+        <button id="acc-anchor" title="El pulso que suena ahora pasa a ser el tiempo 1 del compás">El 1 es ahora</button>
+      </div>
+    </div>
+    <div>
+      <label class="field">Acordes <small>(uno por compás, se repiten)</small>
+        <span class="inline"><input type="text" id="acc-chords" value="Am F C G" spellcheck="false">
+          <select id="acc-presets"><option value="">Progresiones…</option></select></span>
+      </label>
+      <p id="acc-error" class="small" style="color:var(--bad)"></p>
+      <div class="inline acc-selects">
+        <label class="field">Bajo <select id="acc-bass"></select></label>
+        <label class="field">Acordes <select id="acc-comp"></select></label>
+      </div>
+      <div class="slider" title="Si el acompañamiento te suena adelantado, subilo; si suena atrasado, bajalo">
+        <label for="acc-offset">Ajuste fino (ms)</label><input id="acc-offset" type="range" min="-150" max="150" step="5" value="0"><output>0</output>
+      </div>
+      <p class="muted small">Compás de 4/4. Empezá a tocar en el tiempo 1: el primer golpe después de un silencio se toma como el 1.
+        El sonido de los instrumentos lo define el estilo de texto de arriba (por ejemplo "funk bass and electric piano").</p>
+    </div>
+  </div>
+</section>
 
 <section class="card piano-card">
   <div class="row between">

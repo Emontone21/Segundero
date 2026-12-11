@@ -32,7 +32,8 @@ def create_app(session):
         return {"engine": session.engine.info(), "controls": session.controls,
                 "outputs": outs, "outputs_error": out_err, "device": session.device,
                 "midi_ports": ports, "midi_error": midi_err, "midi": session.midi.name,
-                "inputs": ins, "input": session.live.device,
+                "inputs": ins, "input": session.live.device, "input_mode": session.live.mode,
+                "accomp": session.accomp.settings(),
                 "styles": session.styles.slots, "presets": PRESETS, "playing": session.playing}
 
     @app.post("/api/style-audio/{slot_id}")
@@ -77,7 +78,16 @@ def create_app(session):
         elif t == "midi":
             session.midi.open(msg.get("name"))
         elif t == "input":
-            session.live.open(msg.get("device"))
+            session.live.open(msg.get("device"), msg.get("mode"))
+        elif t == "accomp":
+            session.accomp.configure(**msg.get("values", {}))
+        elif t == "tempo":                                   # el usuario corrige: doble o mitad
+            if session.live.tracker is not None:
+                session.live.tracker.prefer(2.0 if msg.get("factor") == 2 else 0.5)
+        elif t == "anchor":                                  # "el 1 es ahora"
+            if session.live.tracker is not None:
+                import time
+                session.live.tracker.anchor(time.perf_counter())
         elif t == "record":
             session.recorder.start() if msg.get("on") else session.recorder.stop()
         elif t == "reset":
@@ -98,7 +108,7 @@ def create_app(session):
             while True:
                 msg = json.loads(await sock.receive_text())
                 try:
-                    if msg.get("type") in ("note", "set", "styles", "reset", "panic"):
+                    if msg.get("type") in ("note", "set", "styles", "reset", "panic", "accomp", "tempo", "anchor"):
                         handle(msg)                          # rápido: directo, sin saltar de hilo
                     else:
                         await asyncio.to_thread(handle, msg)
