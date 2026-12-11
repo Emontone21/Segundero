@@ -34,6 +34,8 @@ if not exist .venv\Scripts\python.exe %PY% -m venv .venv || goto :fail
 .venv\Scripts\python -m pip install --upgrade pip || goto :fail
 .venv\Scripts\python -m pip install -r requirements.txt || goto :fail
 .venv\Scripts\python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124 || goto :fail
+rem torch.compile necesita Triton, que en Windows viene en el paquete triton-windows (3.2.x para torch 2.6)
+.venv\Scripts\python -m pip install "triton-windows<3.3" || echo AVISO: no pude instalar triton-windows. Sin el, el modelo corre en modo lento y no llega a tiempo real.
 
 echo === 4/5 GPU detectada ===
 .venv\Scripts\python -m jamapp.sysinfo

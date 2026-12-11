@@ -1,5 +1,6 @@
 # Dependencias de la app. PyTorch se instala aparte (ver install.bat):
 #   pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+#   pip install "triton-windows<3.3"      (solo Windows: lo necesita torch.compile)
 numpy
 safetensors
 sentencepiece

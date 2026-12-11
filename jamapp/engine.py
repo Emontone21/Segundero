@@ -84,11 +84,13 @@ class RealEngine:
                 mode = "compiled"
             except Exception as e:                       # no bajar la calidad en silencio: avisar
                 patches.uncompile_steps(mrt)
-                warning = (f"torch.compile falló ({type(e).__name__}: {str(e)[:200]}). "
-                           "Sigo en modo eager, que NO llega a tiempo real en una RTX 4070.")
+                hint = ("Falta Triton: ejecutá  .venv\\Scripts\\python -m pip install \"triton-windows<3.3\"  "
+                        if "triton" in str(e).lower() else "")
+                warning = (f"torch.compile falló ({type(e).__name__}: {str(e)[:200]}). {hint}"
+                           "Sigo en modo eager (lento), que NO llega a tiempo real.")
                 log("ATENCIÓN: " + warning)
         if mode == "eager":
-            warning = warning or "Modo eager: unos 70 ms por cuadro en una RTX 4070, NO es tiempo real."
+            warning = warning or "Modo eager (sin compilar): varias veces más lento, NO es tiempo real."
             patches.warm_up(mrt, full=False, log=log)
         style.embed("warmup")
         return cls(mrt, model=model, mode=mode, chunk=chunk, warning=warning)

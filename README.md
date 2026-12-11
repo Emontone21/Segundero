@@ -142,6 +142,9 @@ qué probar (`--chunk`, `--buffer-ms`, `--dtype`).
 
 ## Problemas frecuentes
 
+- **"torch.compile falló ... Cannot find a working triton installation"**: falta Triton. Ejecutá
+  `.venv\Scripts\python -m pip install "triton-windows<3.3"` (o `git pull` y de nuevo `install.bat`).
+  Sin compilar, el modelo es varias veces más lento y no llega a tiempo real.
 - **"Faltan los pesos"**: falta `HF_TOKEN` o no aceptaste los términos del modelo.
 - **"PyTorch no ve una GPU CUDA"**: driver viejo o torch sin CUDA; volvé a ejecutar `install.bat`.
 - **Cortes al tocar**: cerrá otros programas que usen la GPU, subí el colchón o probá `--chunk 2`.
