@@ -27,6 +27,8 @@ def main():
         print("MODO DEMO: no se carga el modelo.")
     else:
         from .engine import EngineError, RealEngine
+        from . import patches
+        patches.boost_priority()
         print("\n".join(sysinfo.advice(sysinfo.gpu_info())))
         try:
             engine = RealEngine.load(a.model, compile="off" if a.eager else a.compile, dtype=a.dtype,

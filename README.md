@@ -125,6 +125,9 @@ Están en [`jamapp/patches.py`](jamapp/patches.py), se aplican en tiempo de ejec
    codebooks y el muestreo se compilan juntos en lugar de en 13 llamadas con operaciones sueltas
    en el medio. Da los mismos tokens que el port (hay una prueba que lo verifica). Si falla, la
    app cae sola a la compilación por pasos y lo avisa.
+5. **Decodificador de audio compilado y verificado**: al cargar se compila el decodificador del
+   port y se compara su salida con la original en tu GPU; si no coincide o falla, se usa el
+   original y se avisa. El benchmark muestra `decodificador compiled` o `eager`.
 3. **Calentamiento completo al arrancar** (todos los largos de la caché KV), para que no haya
    recompilaciones con pausas de segundos mientras tocás.
 

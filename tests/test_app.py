@@ -238,3 +238,45 @@ def test_live_input_follows_audio_and_ignores_silence():
     live.close(); time.sleep(0.3)
     assert m.tokens is None
     m.close()
+
+
+def test_compile_decoder_verifies_against_original_cpu():
+    """La compilación del decodificador con estado en un dict (como SpectroStream en
+    streaming) coincide con el original, y una versión que difiere se rechaza."""
+    import types
+    import torch
+    import torch.nn.functional as F
+    from jamapp import patches
+    config.add_vendor_to_path()
+    from magenta_rt.torch.depthformer import config_for
+    from magenta_rt.torch.system import MagentaRT2
+    cfg = config_for("mrt2_small")
+
+    class Dec(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.ParameterDict({"a__k": torch.nn.Parameter(torch.randn(3, 1, 8, 4) * 0.1, requires_grad=False)})
+        def decode_streaming(self, emb, st):              # mismo patrón: caché por clave + contador entero
+            x = emb.permute(0, 2, 1).unsqueeze(-1)[:, :8]
+            c = st.get("ctx")
+            if c is None:
+                c = x.new_zeros(x.shape[0], x.shape[1], 2, 1)
+            xc = torch.cat([c, x], dim=2)
+            st["ctx"] = xc[:, :, xc.shape[2] - 2:, :]
+            y = F.conv2d(xc, self.w["a__k"].permute(3, 2, 0, 1))
+            wm = st.get("_warm", 1)
+            if wm > 0:
+                d = min(wm, y.shape[2]); y = y[:, :, d:, :]; st["_warm"] = wm - d
+            return y.reshape(1, -1, 2)
+    mrt = MagentaRT2.__new__(MagentaRT2)
+    mrt.cfg, mrt.device, mrt.dtype, mrt.codebook_size = cfg, "cpu", torch.float32, cfg.codebook_size
+    mrt.model = types.SimpleNamespace(decoder=types.SimpleNamespace(cfg=cfg))
+    mrt.dec, mrt.quant = Dec(), torch.randn(64, 1024, 16)
+    fn, err = patches.compile_decoder(mrt, chunk=1, frames=5)
+    assert err < 1e-4
+    st = {}
+    assert fn(torch.full((1, 1, 12), 7), st).shape == (1, 0, 2) and st["_warm"] == 0   # estado nuevo: primer cuadro retenido
+    assert fn(torch.full((1, 1, 12), 7), st).shape == (1, 2, 2)
+    mrt.decode_stream = lambda codes, state: MagentaRT2.decode_stream(mrt, codes, state) * 2   # "original" distinto
+    with pytest.raises(RuntimeError, match="no coincide"):
+        patches.compile_decoder(mrt, chunk=1, frames=5)

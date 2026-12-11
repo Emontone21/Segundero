@@ -32,6 +32,17 @@ corregir o acelerar para Windows + GPU de consumo vive en este archivo:
    prueba que lo verifica). La temperatura y el top-k entran como tensores para que
    mover esos controles no dispare recompilaciones.
 
+5. make_decode_fn() / compile_decoder()
+   El decodificador de audio (SpectroStream en streaming) son ~45 convoluciones chicas
+   que en eager cuestan ~11 ms por cuadro en una RTX 4050. Se compila con torch.compile
+   la misma función del port (`decode_streaming`, más la búsqueda de embeddings), sin
+   reescribirla. Como no se pudo probar sin los pesos, al cargar SE VERIFICA en la GPU
+   del usuario: se decodifican los mismos cuadros con la versión original y con la
+   compilada y se comparan las muestras. Si difiere o falla, se usa la original y se avisa.
+
+6. boost_priority()
+   Sube la prioridad del proceso en Windows para reducir los picos de tiempo por cuadro.
+
 Hallazgos y receta: babakarto/magenta-rt-local-windows (Apache-2.0), verificados en
 RTX 4070 + torch 2.6.0+cu124. El uso de torch 2.6 es deliberado (2.8 se queda sin
 memoria en eager y su torch.compile pide MSVC).
@@ -93,6 +104,55 @@ def compile_frame(mrt):
     import torch._dynamo
     torch._dynamo.config.cache_size_limit = 64
     return torch.compile(make_frame_fn(mrt.model.decoder), dynamic=True)
+
+
+def make_decode_fn(mrt):
+    """decode(codes [b,t,Q], state) -> audio [b,N,2]. Igual que MagentaRT2.decode_stream."""
+    from magenta_rt.torch.spectrostream import codes_to_embeddings
+    from magenta_rt.torch.system import convert_from_unique_codes
+    dec, quant, cb, dt = mrt.dec, mrt.quant, mrt.codebook_size, mrt.dtype
+
+    def decode(codes, state):
+        emb = codes_to_embeddings(convert_from_unique_codes(codes, cb), quant)
+        return dec.decode_streaming(emb.to(dt), state)
+    return decode
+
+
+def compile_decoder(mrt, chunk=1, frames=10):
+    """Compila el decodificador y lo compara contra el original en esta GPU.
+    Devuelve la función compilada, o lanza una excepción si falla o no coincide."""
+    disable_grad()
+    fn = torch.compile(make_decode_fn(mrt))
+    cfg = mrt.model.decoder.cfg
+    g = torch.Generator().manual_seed(0)
+    ref_state, new_state = mrt.init_decode_state(), mrt.init_decode_state()
+    worst = 0.0
+    for _ in range(frames):
+        codes = torch.randint(0, cfg.codebook_size, (1, chunk, cfg.num_codebooks), generator=g)
+        codes = (codes + cfg.num_reserved_tokens
+                 + torch.arange(cfg.num_codebooks) * cfg.codebook_size).to(mrt.device)
+        a = mrt.decode_stream(codes, ref_state).float()
+        b = fn(codes, new_state).float()
+        if a.shape != b.shape:
+            raise RuntimeError(f"el decodificador compilado devuelve otra forma: {tuple(b.shape)} vs {tuple(a.shape)}")
+        if a.numel():
+            err = float((a - b).abs().max()) / (float(a.abs().max()) + 1e-3)
+            worst = max(worst, err)
+    if not worst < 0.05:
+        raise RuntimeError(f"el decodificador compilado no coincide con el original (diferencia relativa {worst:.3f})")
+    return fn, worst
+
+
+def boost_priority() -> None:
+    import sys
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x00000080)      # HIGH_PRIORITY_CLASS
+    except Exception:
+        pass
 
 
 def tune_backend() -> None:

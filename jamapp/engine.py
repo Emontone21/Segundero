@@ -47,6 +47,7 @@ class RealEngine:
         self.mrt, self.model, self.mode, self.chunk = mrt, model, mode, max(1, int(chunk))
         self.warning = warning
         self.frame_fn = frame_fn           # cuadro entero en una función (ver patches.make_frame_fn)
+        self.decode_fn = None              # decodificador compilado y verificado (ver patches.compile_decoder)
         self._tk = None                    # (temperatura, top_k) -> tensores, para no recompilar
         self.gen_ms = self.dec_ms = 0.0    # desglose del último paso: modelo / decodificador de audio
         self.style_model = mrt._style_model
@@ -106,8 +107,19 @@ class RealEngine:
             eng = cls(mrt, model, "eager", chunk)
             eng.warm(full=False, log=log)
             warning = (warning or "") + "Modo eager (sin compilar): varias veces más lento, NO es tiempo real."
-        elif warning:
-            warning += f"Uso el modo {eng.mode}."
+        else:
+            if warning:
+                warning += f"Uso el modo {eng.mode}. "
+            try:
+                log("Compilando y verificando el decodificador de audio ...")
+                eng.decode_fn, err = patches.compile_decoder(mrt, chunk=eng.chunk)
+                log(f"  decodificador compilado, coincide con el original (diferencia máxima {err:.4f}).")
+                eng.warm(full=False, log=log)
+            except Exception as e:
+                eng.decode_fn = None
+                msg = f"No pude compilar el decodificador de audio ({type(e).__name__}: {str(e)[:160]}); uso el original."
+                log("ATENCIÓN: " + msg)
+                warning = (warning or "") + msg
         eng.warning = warning
         style.embed("warmup")
         return eng
@@ -115,14 +127,10 @@ class RealEngine:
     def warm(self, full=True, log=print):
         """Recorre el mismo camino que se usa al tocar, para compilar todo antes de servir
         audio: todos los largos de la caché KV (ver patches.py, punto 3)."""
-        steps = (self.dec.cfg.temporal_max_past + 24) if full else 3
+        steps = (self.dec.cfg.temporal_max_past + 24) if full else 3 * self.chunk
         log(f"  calentando {steps} cuadros ...")
-        chunk, self.chunk = self.chunk, 1
-        try:
-            for i in range(steps):
-                self.step(dict(DEFAULT_CONTROLS, temperature=1.1 + 0.01 * (i % 2), top_k=50 - i % 2), set(), None)
-        finally:
-            self.chunk = chunk
+        for i in range(-(-steps // self.chunk)):         # con el chunk real: el decodificador compila para esa forma
+            self.step(dict(DEFAULT_CONTROLS, temperature=1.1 + 0.01 * (i % 2), top_k=50 - i % 2), set(), None)
         self.reset(0)
 
     # ---- estado ----------------------------------------------------------
@@ -182,7 +190,7 @@ class RealEngine:
         if self._cuda:
             torch.cuda.synchronize()                    # para separar el tiempo del modelo del decodificador
         t1 = time.perf_counter()
-        audio = mrt.decode_stream(codes, self.decode_state)
+        audio = (self.decode_fn or mrt.decode_stream)(codes, self.decode_state)
         out = audio[0].float().cpu().numpy()
         t2 = time.perf_counter()
         self.gen_ms, self.dec_ms = (t1 - t0) * 1000 / self.chunk, (t2 - t1) * 1000 / self.chunk
@@ -205,6 +213,7 @@ class RealEngine:
         except Exception:
             pass
         return {"model": f"mrt2_{self.model}", "mode": self.mode, "demo": False, "chunk": self.chunk,
+                "decoder": "compiled" if self.decode_fn is not None else "eager",
                 "gpu": name, "warning": self.warning, "torch": self._torch.__version__}
 
 

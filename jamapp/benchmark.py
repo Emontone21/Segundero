@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--demo", action="store_true", help="motor de prueba, sin modelo")
     a = ap.parse_args()
 
+    from . import patches
+    patches.boost_priority()
     g = sysinfo.gpu_info()
     print("\n".join(sysinfo.advice(g)), flush=True)
     if a.demo:
@@ -100,7 +102,8 @@ def main():
 
     ok = res["ms_p95"] <= config.FRAME_MS and res["underruns"] == 0 and not res["error"]
     print("\n===== RESULTADO =====")
-    print(f"modelo {res['engine']['model']} | modo {res['engine']['mode']} | {a.dtype} | chunk {a.chunk}")
+    print(f"modelo {res['engine']['model']} | modo {res['engine']['mode']} | decodificador "
+          f"{res['engine'].get('decoder', '-')} | {a.dtype} | chunk {a.chunk}")
     print(f"ms por cuadro : promedio {res['ms_avg']:.1f} | p50 {res['ms_p50']:.1f} | p95 {res['ms_p95']:.1f} "
           f"| p99 {res['ms_p99']:.1f} | máx {res['ms_max']:.1f}   (límite {config.FRAME_MS:.0f})")
     print(f"desglose      : modelo {res['ms_model_avg']:.1f} ms + decodificador de audio {res['ms_decoder_avg']:.1f} ms")
