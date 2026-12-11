@@ -12,6 +12,8 @@ def main():
     ap.add_argument("--model", choices=["small", "base"], default="small")
     ap.add_argument("--demo", action="store_true", help="sin modelo: sintetizador de prueba")
     ap.add_argument("--eager", action="store_true", help="sin torch.compile (no llega a tiempo real)")
+    ap.add_argument("--compile", choices=["frame", "steps", "off"], default="frame",
+                    help="frame = cuadro entero (más rápido); steps = por pasos; off = eager")
     ap.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16")
     ap.add_argument("--chunk", type=int, default=1, help="cuadros por paso (1 = menor latencia)")
     ap.add_argument("--style-device", choices=["cuda", "cpu"], default="cuda")
@@ -27,7 +29,7 @@ def main():
         from .engine import EngineError, RealEngine
         print("\n".join(sysinfo.advice(sysinfo.gpu_info())))
         try:
-            engine = RealEngine.load(a.model, compile=not a.eager, dtype=a.dtype,
+            engine = RealEngine.load(a.model, compile="off" if a.eager else a.compile, dtype=a.dtype,
                                      style_device=a.style_device, chunk=a.chunk)
         except (EngineError, RuntimeError) as e:
             sys.exit(f"\nNo pude cargar el motor:\n{e}")

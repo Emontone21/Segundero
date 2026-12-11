@@ -40,19 +40,25 @@ class EngineError(RuntimeError):
 class RealEngine:
     demo = False
 
-    def __init__(self, mrt, model="small", mode="eager", chunk=1, warning=None):
+    def __init__(self, mrt, model="small", mode="eager", chunk=1, warning=None, frame_fn=None):
         import torch
         from magenta_rt.torch import system
         self._torch, self._sys = torch, system
         self.mrt, self.model, self.mode, self.chunk = mrt, model, mode, max(1, int(chunk))
         self.warning = warning
+        self.frame_fn = frame_fn           # cuadro entero en una función (ver patches.make_frame_fn)
+        self._tk = None                    # (temperatura, top_k) -> tensores, para no recompilar
+        self.gen_ms = self.dec_ms = 0.0    # desglose del último paso: modelo / decodificador de audio
         self.style_model = mrt._style_model
         self.dec, self.dev, self.dt = mrt.model.decoder, mrt.device, mrt.dtype
+        self._cuda = str(self.dev).startswith("cuda")
         self.reset(0)
 
     # ---- carga -----------------------------------------------------------
     @classmethod
-    def load(cls, model="small", compile=True, dtype="bf16", style_device="cuda", chunk=1, log=print):
+    def load(cls, model="small", compile="frame", dtype="bf16", style_device="cuda", chunk=1, log=print):
+        """compile: "frame" (cuadro entero, lo más rápido), "steps" (receta original, por pasos)
+        u "off" (eager). Si un modo falla se prueba el siguiente y se avisa."""
         from . import patches
         config.add_vendor_to_path()
         import torch
@@ -75,25 +81,49 @@ class RealEngine:
         style = MusicCoCa(device=style_device)
         log(f"Cargando mrt2_{model} ({dtype}, cuda) ...")
         mrt = MagentaRT2(size=f"mrt2_{model}", device="cuda", dtype=tdtype, style_model=style)
-        mode, warning = "eager", None
-        if compile:
+        patches.tune_backend()
+        compile = {True: "frame", False: "off"}.get(compile, compile)
+        eng, warning = None, None
+        for mode in {"frame": ["frame", "steps"], "steps": ["steps"]}.get(compile, []):
             try:
-                log("Compilando con torch.compile (30-60 s la primera vez) ...")
-                patches.compile_steps(mrt)
-                patches.warm_up(mrt, full=True, log=log)
-                mode = "compiled"
+                log(f"Compilando con torch.compile, modo {mode} (1-3 min la primera vez) ...")
+                patches.uncompile_steps(mrt)
+                if mode == "frame":
+                    eng = cls(mrt, model, "compiled-frame", chunk, frame_fn=patches.compile_frame(mrt))
+                else:
+                    patches.compile_steps(mrt)
+                    eng = cls(mrt, model, "compiled", chunk)
+                eng.warm(full=True, log=log)
+                break
             except Exception as e:                       # no bajar la calidad en silencio: avisar
+                eng = None
                 patches.uncompile_steps(mrt)
                 hint = ("Falta Triton: ejecutá  .venv\\Scripts\\python -m pip install \"triton-windows<3.3\"  "
                         if "triton" in str(e).lower() else "")
-                warning = (f"torch.compile falló ({type(e).__name__}: {str(e)[:200]}). {hint}"
-                           "Sigo en modo eager (lento), que NO llega a tiempo real.")
+                warning = f"torch.compile (modo {mode}) falló ({type(e).__name__}: {str(e)[:200]}). {hint}"
                 log("ATENCIÓN: " + warning)
-        if mode == "eager":
-            warning = warning or "Modo eager (sin compilar): varias veces más lento, NO es tiempo real."
-            patches.warm_up(mrt, full=False, log=log)
+        if eng is None:
+            eng = cls(mrt, model, "eager", chunk)
+            eng.warm(full=False, log=log)
+            warning = (warning or "") + "Modo eager (sin compilar): varias veces más lento, NO es tiempo real."
+        elif warning:
+            warning += f"Uso el modo {eng.mode}."
+        eng.warning = warning
         style.embed("warmup")
-        return cls(mrt, model=model, mode=mode, chunk=chunk, warning=warning)
+        return eng
+
+    def warm(self, full=True, log=print):
+        """Recorre el mismo camino que se usa al tocar, para compilar todo antes de servir
+        audio: todos los largos de la caché KV (ver patches.py, punto 3)."""
+        steps = (self.dec.cfg.temporal_max_past + 24) if full else 3
+        log(f"  calentando {steps} cuadros ...")
+        chunk, self.chunk = self.chunk, 1
+        try:
+            for i in range(steps):
+                self.step(dict(DEFAULT_CONTROLS, temperature=1.1 + 0.01 * (i % 2), top_k=50 - i % 2), set(), None)
+        finally:
+            self.chunk = chunk
+        self.reset(0)
 
     # ---- estado ----------------------------------------------------------
     def reset(self, seed=0):
@@ -114,6 +144,8 @@ class RealEngine:
         tokens = list(tokens) if tokens is not None else []
         tokens = (tokens + [-1] * mrt.num_musiccoca)[:mrt.num_musiccoca]
         toks = []
+        torch = self._torch
+        t0 = time.perf_counter()
         for _ in range(self.chunk):
             sig = (tuple(sorted(active)), unmask, onsetmode, drumless, round(float(c["cfg_style"]), 3),
                    round(float(c["cfg_notes"]), 3), round(float(c["cfg_drums"]), 3), tuple(tokens))
@@ -130,12 +162,30 @@ class RealEngine:
                         sys.discretize_cfg(c["cfg_drums"], 1.0, 8)]
                 cond = mrt._conditioning(tokens, nvec, drm, cfgs)
                 self.source = mrt.model.encode(cond).to(self.dt)
-            sampler = sys.make_sampler(c["temperature"], c["top_k"], self.gen)
-            toks.append(self.dec.step_f(self.dstate, self.source, sampler=sampler,
-                                        temporal_step=mrt._temporal_step, depth_step=mrt._depth_step))
-        codes = toks[0] if len(toks) == 1 else self._torch.cat(toks, dim=1)
+            if self.frame_fn is not None:
+                tk = (float(c["temperature"]), int(c["top_k"]))
+                if self._tk is None or self._tk[0] != tk:
+                    self._tk = (tk, torch.tensor(tk[0], device=self.dev, dtype=torch.float32),
+                                torch.tensor(tk[1], device=self.dev, dtype=torch.long))
+                st, V = self.dstate, self.dec.cfg.vocab_size
+                noise = torch.stack([torch.rand((1, 1, V), generator=self.gen, device=self.dev)
+                                     for _ in range(self.dec.cfg.num_codebooks)])
+                frame, st["self"], st["cross"] = self.frame_fn(
+                    st["prev"], st["self"], st["cross"], self.source, noise, self._tk[1], self._tk[2])
+                st["prev"] = frame
+                toks.append(frame)
+            else:
+                sampler = sys.make_sampler(c["temperature"], c["top_k"], self.gen)
+                toks.append(self.dec.step_f(self.dstate, self.source, sampler=sampler,
+                                            temporal_step=mrt._temporal_step, depth_step=mrt._depth_step))
+        codes = toks[0] if len(toks) == 1 else torch.cat(toks, dim=1)
+        if self._cuda:
+            torch.cuda.synchronize()                    # para separar el tiempo del modelo del decodificador
+        t1 = time.perf_counter()
         audio = mrt.decode_stream(codes, self.decode_state)
         out = audio[0].float().cpu().numpy()
+        t2 = time.perf_counter()
+        self.gen_ms, self.dec_ms = (t1 - t0) * 1000 / self.chunk, (t2 - t1) * 1000 / self.chunk
         return np.clip(out * OUTPUT_GAIN, -1.0, 1.0).astype(np.float32, copy=False)
 
     def vram(self):

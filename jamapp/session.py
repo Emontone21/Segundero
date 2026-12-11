@@ -116,8 +116,8 @@ class JamSession:
             self._thread.join(timeout=5)
             self.output.close()
             self.output = None
-            self.playing = False
             self.recorder.stop()
+            self.playing = False
             self.notes.clear()
 
     def set_output(self, device):
@@ -181,6 +181,7 @@ class JamSession:
         return {
             "playing": self.playing, "frame": s, "frames": self.stats.frames, "late": self.stats.late,
             "budget": config.FRAME_MS,
+            "parts": {"model": getattr(self.engine, "gen_ms", None), "decoder": getattr(self.engine, "dec_ms", None)},
             "buffer_ms": self.ring.fill() * 1000.0 / config.SR,
             # medida: lectura del condicionamiento -> parlante. Se suma medio cuadro (20 ms) de
             # espera promedio entre que llega la nota y arranca el cuadro siguiente.

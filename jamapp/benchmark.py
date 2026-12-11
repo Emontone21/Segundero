@@ -24,6 +24,8 @@ def main():
     ap.add_argument("--model", choices=["small", "base"], default="small")
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--eager", action="store_true", help="sin torch.compile")
+    ap.add_argument("--compile", choices=["frame", "steps", "off"], default="frame",
+                    help="frame = cuadro entero (más rápido); steps = por pasos; off = eager")
     ap.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16")
     ap.add_argument("--chunk", type=int, default=1, help="cuadros por paso de decodificación")
     ap.add_argument("--buffer-ms", type=int, default=80)
@@ -39,14 +41,14 @@ def main():
     else:
         from .engine import RealEngine
         t = time.time()
-        eng = RealEngine.load(a.model, compile=not a.eager, dtype=a.dtype, chunk=a.chunk)
+        eng = RealEngine.load(a.model, compile="off" if a.eager else a.compile, dtype=a.dtype, chunk=a.chunk)
         print(f"Motor listo en {time.time() - t:.0f} s, modo {eng.mode}.", flush=True)
 
     ses = JamSession(eng, output_factory=audio.NullOutput)
     ses.set_controls(buffer_ms=a.buffer_ms)
     ses.styles.set_slots([{"id": "0", "text": "warm jazz piano trio", "weight": 1.0}])
     time.sleep(1.0)
-    times, vram = [], []
+    times, vram, parts = [], [], []
     if a.wav:
         ses.recorder.start()
     ses.play()
@@ -54,6 +56,7 @@ def main():
 
     def add(ms, n=1):                      # guardar todos los cuadros, no solo la ventana
         times.extend([ms] * n)
+        parts.append((getattr(eng, "gen_ms", 0.0), getattr(eng, "dec_ms", 0.0)))
         orig_add(ms, n)
     ses.stats.add = add
     rng = random.Random(0)
@@ -79,7 +82,9 @@ def main():
 
     t = np.array(times[10:] or times or [0.0])       # descarta los primeros cuadros
     v = eng.vram() or {}
+    pa = np.array(parts[10:] or [(0.0, 0.0)])
     res = {
+        "ms_model_avg": float(pa[:, 0].mean()), "ms_decoder_avg": float(pa[:, 1].mean()),
         "gpu": g, "engine": eng.info(), "dtype": a.dtype, "seconds": a.seconds, "buffer_ms": a.buffer_ms,
         "frames": int(len(t)), "ms_avg": float(t.mean()), "ms_p50": float(np.percentile(t, 50)),
         "ms_p95": float(np.percentile(t, 95)), "ms_p99": float(np.percentile(t, 99)), "ms_max": float(t.max()),
@@ -98,6 +103,7 @@ def main():
     print(f"modelo {res['engine']['model']} | modo {res['engine']['mode']} | {a.dtype} | chunk {a.chunk}")
     print(f"ms por cuadro : promedio {res['ms_avg']:.1f} | p50 {res['ms_p50']:.1f} | p95 {res['ms_p95']:.1f} "
           f"| p99 {res['ms_p99']:.1f} | máx {res['ms_max']:.1f}   (límite {config.FRAME_MS:.0f})")
+    print(f"desglose      : modelo {res['ms_model_avg']:.1f} ms + decodificador de audio {res['ms_decoder_avg']:.1f} ms")
     print(f"cuadros       : {res['frames']} ({res['late_frames']} por encima de 40 ms)")
     print(f"audio generado: {res['audio_seconds']:.1f} s en {a.seconds:.0f} s de reloj")
     print(f"cortes        : {res['underruns']} (con colchón de {a.buffer_ms} ms)")
@@ -110,9 +116,10 @@ def main():
         print("ERROR:", res["error"])
     print("VEREDICTO     :", "TIEMPO REAL OK" if ok else "NO llega a tiempo real estable")
     if not ok and not a.demo:
-        print("Probá, en este orden: 1) cerrar otros programas que usen la GPU; 2) --chunk 2 o 3 "
-              "(menos llamadas al decodificador, +40/80 ms de latencia); 3) --buffer-ms 120 si el promedio "
-              "está bien pero hay picos; 4) --dtype fp16. Si usaste --eager o base, volvé a small compilado.")
+        print("Probá, en este orden: 1) notebook enchufada, modo de máximo rendimiento y sin otros programas "
+              "usando la GPU; 2) --chunk 2 o 3 (menos llamadas al decodificador, +40/80 ms de latencia); "
+              "3) --buffer-ms 150 si el promedio está por debajo de 40 pero hay picos; 4) --dtype fp16. "
+              "Si el PROMEDIO supera 40 ms, ningún colchón alcanza: la GPU no llega.")
     print(f"Detalle guardado en {path}")
 
 

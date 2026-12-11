@@ -43,7 +43,8 @@ Sin pesos ni GPU podés probar audio, MIDI e interfaz con `run.bat --demo` (un s
 simple, **no** es el modelo; la interfaz lo indica).
 
 Opciones de `run.bat`: `--model base` (9,2 GB, bajalo antes con
-`.venv\Scripts\python -m jamapp.download_weights base`), `--eager`, `--dtype fp16`,
+`.venv\Scripts\python -m jamapp.download_weights base`), `--compile steps` (la compilación por
+pasos original, si la de cuadro entero diera problemas), `--eager`, `--dtype fp16`,
 `--chunk 2`, `--style-device cpu`, `--port 7861`, `--no-browser`.
 
 ## Uso
@@ -120,6 +121,10 @@ Están en [`jamapp/patches.py`](jamapp/patches.py), se aplican en tiempo de ejec
    `encode` no llevan `no_grad`; sin esto la VRAM crece ~17 MB por cuadro hasta agotarse.
 2. **`torch.compile(dynamic=True)`** de las dos funciones por cuadro, conectadas con la API
    pública `apply_compiled`. AOTInductor no se usa (no funciona en Windows).
+4. **Cuadro entero en un solo grafo** (`--compile frame`, por defecto): el paso temporal, los 12
+   codebooks y el muestreo se compilan juntos en lugar de en 13 llamadas con operaciones sueltas
+   en el medio. Da los mismos tokens que el port (hay una prueba que lo verifica). Si falla, la
+   app cae sola a la compilación por pasos y lo avisa.
 3. **Calentamiento completo al arrancar** (todos los largos de la caché KV), para que no haya
    recompilaciones con pausas de segundos mientras tocás.
 

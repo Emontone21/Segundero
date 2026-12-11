@@ -319,8 +319,8 @@ async function loadState() {
   state = await (await fetch("/api/state")).json();
   const e = state.engine;
   engineWarning = e.warning;
-  $("engine").textContent = e.demo ? "DEMO · sin modelo" : `${e.model} · ${e.mode === "compiled" ? "compilado" : "eager"}${e.gpu ? " · " + e.gpu : ""}`;
-  $("engine").className = "badge " + (e.demo || e.mode !== "compiled" ? "warn" : "ok");
+  $("engine").textContent = e.demo ? "DEMO · sin modelo" : `${e.model} · ${e.mode === "compiled-frame" ? "compilado (cuadro)" : e.mode === "compiled" ? "compilado" : "eager"}${e.gpu ? " · " + e.gpu : ""}`;
+  $("engine").className = "badge " + (e.demo || !e.mode.startsWith("compiled") ? "warn" : "ok");
 
   const out = $("output"), prevOut = out.value;
   out.innerHTML = '<option value="">Predeterminada del sistema</option>';
